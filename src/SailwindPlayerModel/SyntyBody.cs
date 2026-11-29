@@ -220,12 +220,56 @@ namespace SailwindPlayerModel
         private float _guFloorY;
         private Vector3 _guFootL, _guFootR, _guPole, _guHandL, _guHandR;
         private float _guFootLevel, _guHandW;
-        // Swimming, handed in each frame like sitting: treading water when still, a crawl with a flutter kick when moving,
-        // tipped toward where the player looks when under the surface.
+        // Swimming, handed in each frame like sitting: treading water when still, a breaststroke and frog kick when
+        // moving, upright and leaning back when backing water.
         private int _swimFrame = -10;
         private bool _swimUnder;
-        private Vector3 _swimVel;
-        private float _swim01, _swimMove01, _swimPhase, _swimBack, _swimFlat;
+        private Vector3 _swimVel, _swimVelSmooth, _swimDir;
+        private float _swim01, _swimMove01, _swimPhase, _swimBack, _swimFlat, _swimSurf;
+        // The breaststroke is plain sine waves at a steady beat, like the walk: the arms go round a loop with no glide,
+        // the legs draw up and push out, and nothing turns at the wrist or ankle (StrokeHand, SwimLeg).
+        // Lying at the surface the body slopes up to the head by this much.
+        private const float SwimSlopeDeg = 10f;
+        // A stroke for every this many meters swum, and the strokes a second while treading water or barely moving.
+        private const float SwimMetersPerStroke = 1.1f, SwimTreadRate = 0.8f;
+        // Treading water, the body leans forward this far.
+        private const float SwimTreadLeanDeg = 8f;
+        // The body leans back this far while backing water.
+        private const float SwimBackLeanDeg = 20f;
+        // The most the head and neck together turn from where the face points to look around while lying flat.
+        private const float SwimLookMaxDeg = 15f;
+        // The share of that turn the neck takes; the head takes the rest.
+        private const float SwimNeckShare = 0.4f;
+        private Transform _bNeck;
+        private Quaternion _qNeck = Quaternion.identity;
+        // The real sea under a swimmer. The game floats a swimmer on a height that trails the waves, so in a steep
+        // trough it holds them above the water; the drawn body is moved to the surface that is really there.
+        private readonly Crest.SampleHeightHelper _swimSea = new Crest.SampleHeightHelper();
+        private float _swimSeaShift;
+        private const float SwimSeaDown = 0.9f, SwimSeaUp = 0.4f, SwimShoulderOverSea = 0.05f;
+
+        // IN THE AIR. Off the ground the walk stops and the legs tuck: one knee up on the way up, both reaching down
+        // on the way down, arms out for balance, and a flail once a fall has gone on a while. Coming down, the body
+        // dips at the knees by how hard it landed (the crouch, played once), and after a real drop the arms are
+        // thrown down toward the deck as well. The player keeps full control through all of it; nothing here is
+        // physics. Your own body is told (SetAirborne, from the controller's own grounded test); a crewmate's is
+        // worked out from how its root moves up and down, since nothing on the wire says it.
+        private int _airFrame = -10;
+        private bool _airTold, _airNow, _airWas;
+        private float _airToldVy, _airVy, _air01, _airTime, _airFallPeak, _airFallPeakAge, _airStill, _airFlail01, _airFall01, _airFlap;
+        private float _landAmp, _landT = 10f, _landDip, _landHands;
+        private Vector3 _airPrevLocal;
+        private Transform _airPrevParent;
+        private bool _airHavePrev;
+        // Off the ground this long before it shows: a controller reads as off the ground for a frame or two on steps.
+        private const float AirGrace = 0.1f;
+        // A landing slower than the first shows nothing; at the second the dip is the whole crouch. A standing jump
+        // comes down at about 5 m/s, a drop from a deck to a dock at about 8.
+        private const float LandSoft = 4f, LandHard = 13f;
+        // From this much of the full dip the arms go down toward the deck too.
+        private const float LandHandsFrom = 0.7f;
+        // A fall this long starts to flail.
+        private const float FlailAfter = 0.8f;
         // The head's and chest's facing and up at the planted rest pose, in their own bones' space.
         private Vector3 _headFwdLocal = Vector3.forward, _headUpLocal = Vector3.up, _chestFwdLocal = Vector3.forward, _chestUpLocal = Vector3.up;
         private Vector3 _hipMidRoot;        // root-local hip joint midpoint at the planted rest pose
@@ -329,6 +373,10 @@ namespace SailwindPlayerModel
             if (_bHandL == null && _bElbowL != null && _bElbowL.childCount > 0) _bHandL = _bElbowL.GetChild(0);
             _bHead = BodyTemplate.FindDeep(r, "Head");
             if (_bHead != null) _qHead = _bHead.localRotation;
+            // The neck, only when it is the head's own parent: it shares the head's turn while swimming.
+            _bNeck = _bHead != null && _bHead.parent != null && _bHead.parent != r
+                     && _bHead.parent.name.IndexOf("Neck", StringComparison.OrdinalIgnoreCase) >= 0 ? _bHead.parent : null;
+            if (_bNeck != null) _qNeck = _bNeck.localRotation;
             // The hips bone, which both thighs and the spine hang off. A ragdoll moves it; nothing else does.
             _bPelvis = _bUpperLegL != null ? _bUpperLegL.parent : null;
             if (_bPelvis != null && _bPelvis != r)
@@ -772,10 +820,11 @@ namespace SailwindPlayerModel
         public bool IsDowned { get { return _rag01 > 0.01f || _getUp01 > 0.01f; } }
 
         /// <summary>
-        /// Swim this frame. The body lies along <paramref name="velocityWorld"/>, the way it is actually going: head
-        /// first, or feet first when that is backward, and tipped up or down by the climb or dive of the swim itself. It
-        /// treads water upright only at the surface with no way on; under the surface it stays flat. The head turns to
-        /// look where the player is looking rather than the body turning. Call every frame while in the water.
+        /// Swim this frame. The body lies along <paramref name="velocityWorld"/>, the way it is actually going, head
+        /// first and tipped up or down by the climb or dive of the swim itself. At the surface only the way across the
+        /// water counts, since the sea lifts and drops a swimmer with every swell. It treads water upright at the surface
+        /// with no way on, stays flat under the surface, and backing water it stays upright and leans back. The head
+        /// turns to look where the player is looking rather than the body turning. Call every frame while in the water.
         /// </summary>
         public void SetSwimming(bool underwater, Vector3 velocityWorld)
         {
@@ -786,6 +835,21 @@ namespace SailwindPlayerModel
 
         /// <summary>True while the body is swimming or coming out of it.</summary>
         public bool IsSwimming { get { return _swim01 > 0.01f; } }
+
+        /// <summary>
+        /// Whether the body is off the ground this frame, and how fast it is going up (down is less than nothing), in
+        /// meters a second against whatever it stands on. Call every frame for a body whose controller can say. A body
+        /// nobody calls this for works it out from its own root.
+        /// </summary>
+        public void SetAirborne(bool airborne, float verticalSpeed)
+        {
+            _airTold = airborne;
+            _airToldVy = verticalSpeed;
+            _airFrame = Time.frameCount;
+        }
+
+        /// <summary>True while the body is shown off the ground.</summary>
+        public bool IsAirborne { get { return _air01 > 0.01f; } }
 
         /// <summary>The bone a ragdoll part poses.</summary>
         internal Transform RagdollBone(RagdollPart part)
@@ -1202,16 +1266,22 @@ namespace SailwindPlayerModel
                 if (_getUp01 <= 0f) { _getUpBegun = false; _getUpShown = 0f; }
             }
             bool swimFresh = Time.frameCount - _swimFrame <= 1 && _rag01 <= 0f && _getUp01 <= 0f;
-            _swim01 = Mathf.Lerp(_swim01, swimFresh ? 1f : 0f, 1f - Mathf.Exp(-4f * dt));
+            bool swimStart = swimFresh && _swim01 <= 0f;
+            float held = Mathf.Max(Mathf.Max(_seat01, _lie01), Mathf.Max(_rag01, _getUp01));
+            TrackAir(dt, swimFresh || held > 0.01f);
+            // Jumping up out of the water, the stroke gives way to the jump at once rather than over a second.
+            float swimEase = !swimFresh && _airNow ? 14f : 4f;
+            _swim01 = Mathf.Lerp(_swim01, swimFresh ? 1f : 0f, 1f - Mathf.Exp(-swimEase * dt));
             if (!swimFresh && _swim01 < 0.002f) _swim01 = 0f;
-            if (_swim01 > 0f) TrackSwim(dt);
-            float rest = Mathf.Max(Mathf.Max(_seat01, _lie01), Mathf.Max(Mathf.Max(_rag01, _getUp01), _swim01));
-            // A seat or a bed stands in for the crouch rather than adding to it.
-            float crouch = _crouch01 * (1f - rest);
+            if (_swim01 > 0f) TrackSwim(dt, swimStart);
+            float rest = Mathf.Max(held, _swim01);
+            float air = _air01 * (1f - rest);
+            // A seat or a bed stands in for the crouch rather than adding to it. A landing is the crouch, played once.
+            float crouch = Mathf.Max(_crouch01, _landDip) * (1f - rest);
 
             // Crouch-walk: the gait continues but with a shorter stride, so a crouched body still steps. The
             // phase advances even while a claim owns the legs, so releasing a claim does not snap the stride.
-            float blend = Mathf.Clamp01(_animSpeed / WalkFullSpeed) * (1f - CrouchStrideCut * crouch) * (1f - rest);
+            float blend = Mathf.Clamp01(_animSpeed / WalkFullSpeed) * (1f - CrouchStrideCut * crouch) * (1f - rest) * (1f - air);
             _gaitPhase = Mathf.Repeat(_gaitPhase + _animSpeed * StrideRadPerM * dt, 2f * Mathf.PI);
             float s    = Mathf.Sin(_gaitPhase);
             float sOpp = Mathf.Sin(_gaitPhase + Mathf.PI);
@@ -1313,6 +1383,9 @@ namespace SailwindPlayerModel
                 // The crouch setback is along the body's facing, so it turns with the interaction yaw.
                 _instance.transform.localPosition = _bodyBaseLocalPos + _ixOffset - ixYawRot * CrouchOffset;
                 _instance.transform.localRotation = ixYawRot;
+                // Falling, a little lean back.
+                if (air > 0.001f && _airFall01 > 0.001f)
+                    _instance.transform.localRotation = ixYawRot * Quaternion.Euler(-8f * _airFall01 * air, 0f, 0f);
                 if (_seat01 > 0f) PlaceOnSeat();
                 if (_lie01 > 0f) PlaceLying();
                 if (_getUp01 > 0f) PlaceGettingUp(ixYawRot);
@@ -1355,7 +1428,7 @@ namespace SailwindPlayerModel
             {
                 PoseSeatedLegs(ixYawRot);
             }
-            else if (legs && _legIkReady && crouch > 0.001f)
+            else if (legs && _legIkReady && (crouch > 0.001f || air > 0.001f))
             {
                 float kf = BodyTuning.CrouchKneeForward.Value;
                 const float StepLen = 0.28f;   // m, foot forward/back travel at full gait
@@ -1363,8 +1436,34 @@ namespace SailwindPlayerModel
                 Vector3 bodyFwd = _root.rotation * ixYawRot * Vector3.forward;
                 Vector3 stepL = bodyFwd * (StepLen * blend * s)    + _root.up * (StepLift * blend * Mathf.Max(0f, s));
                 Vector3 stepR = bodyFwd * (StepLen * blend * sOpp) + _root.up * (StepLift * blend * Mathf.Max(0f, sOpp));
+                if (air > 0.001f)
+                {
+                    Vector3 airL, airR;
+                    AirFeet(bodyFwd, out airL, out airR);
+                    stepL += airL * air;
+                    stepR += airR * air;
+                }
+                // The solve takes the legs whole, which is right for a crouch that is already under way. A jump begins
+                // mid-stride with no crouch at all, so there the solved legs are eased in over the walk's by how far off
+                // the ground the body is shown.
+                bool easeIn = crouch <= 0.001f && air < 0.999f;
+                Quaternion hipL0 = default(Quaternion), kneeL0 = default(Quaternion), hipR0 = default(Quaternion), kneeR0 = default(Quaternion);
+                if (easeIn)
+                {
+                    hipL0 = _bUpperLegL.rotation; kneeL0 = _bLowerLegL.rotation;
+                    hipR0 = _bUpperLegR.rotation; kneeR0 = _bLowerLegR.rotation;
+                }
                 SolveLegIk(_root, _bUpperLegL, _bLowerLegL, _thighLenL, _shinLenL, _footLocalL, _thighAimLocalL, _shinAimLocalL, kf, stepL, _bFootL, _footRotRootL, _qFootL, crouch, _ixOffset, ixYawRot);
                 SolveLegIk(_root, _bUpperLegR, _bLowerLegR, _thighLenR, _shinLenR, _footLocalR, _thighAimLocalR, _shinAimLocalR, kf, stepR, _bFootR, _footRotRootR, _qFootR, crouch, _ixOffset, ixYawRot);
+                if (easeIn)
+                {
+                    // Thigh first: turning it carries the shin, which is then set to its own eased turn.
+                    Quaternion kneeL1 = _bLowerLegL.rotation, kneeR1 = _bLowerLegR.rotation;
+                    _bUpperLegL.rotation = Quaternion.Slerp(hipL0, _bUpperLegL.rotation, air);
+                    _bLowerLegL.rotation = Quaternion.Slerp(kneeL0, kneeL1, air);
+                    _bUpperLegR.rotation = Quaternion.Slerp(hipR0, _bUpperLegR.rotation, air);
+                    _bLowerLegR.rotation = Quaternion.Slerp(kneeR0, kneeR1, air);
+                }
             }
             else if (legs && _legIkReady)
             {
@@ -1652,44 +1751,237 @@ namespace SailwindPlayerModel
             t.rotation = Quaternion.Slerp(t.rotation, rot, _lie01);
         }
 
-        // ---- swimming -------------------------------------------------------------------------------------
+        // ---- in the air -----------------------------------------------------------------------------------
 
-        private void TrackSwim(float dt)
+        /// <summary>
+        /// Work out whether the body is off the ground and how it is moving up or down, ease the airborne pose in and
+        /// out, and start a landing when it comes down. <paramref name="busy"/> is anything that has the body instead
+        /// (the water, a seat, a bed, a fall): nothing shows then, and nothing is landed from.
+        /// </summary>
+        private void TrackAir(float dt, bool busy)
         {
-            float speed = _swimVel.magnitude;
-            float move = Mathf.Clamp01((speed - 0.3f) / 1.2f);
-            _swimMove01 = Mathf.Lerp(_swimMove01, move, 1f - Mathf.Exp(-3f * dt));
-            // One stroke every second or so, quicker the faster the swim.
-            float rate = Mathf.Lerp(0.55f, 0.7f + 0.3f * Mathf.Clamp01(speed / 2.5f), _swimMove01);
-            _swimPhase = Mathf.Repeat(_swimPhase + dt * rate * 2f * Mathf.PI, 2f * Mathf.PI);
+            bool on = BodyTuning.AirPoses == null || BodyTuning.AirPoses.Value;
+            bool told = Time.frameCount - _airFrame <= 1;
+            bool raw;
+            float vy;
+            if (told)
+            {
+                raw = _airTold;
+                vy = _airToldVy;
+                _airHavePrev = false;
+            }
+            else
+            {
+                // A crewmate: read the root's own rise and fall against what it stands on. A jump leaves the deck
+                // faster than stairs are climbed, and a fall drops faster than they are gone down.
+                Transform par = _root.parent;
+                Vector3 local = _root.localPosition;
+                float step = 0f;
+                if (_airHavePrev && par == _airPrevParent && dt > 1e-5f) step = (local.y - _airPrevLocal.y) / dt;
+                _airPrevLocal = local; _airPrevParent = par; _airHavePrev = true;
+                if (Mathf.Abs(step) > 30f) step = 0f;   // a teleport or a shift of the world, not a fall
+                vy = Mathf.Lerp(_airVy, step, 1f - Mathf.Exp(-14f * dt));
+                // A crewmate aboard is moved in world space with the boat, so a boat heaving in a sea is in this number
+                // too. The marks are set above what a deck does in ordinary weather, and a guess that never comes down
+                // is dropped after a few seconds.
+                if (!_airNow) raw = vy > 3.6f || vy < -4f;
+                else
+                {
+                    // Down again once it has stopped rising and falling for a moment.
+                    _airStill = Mathf.Abs(vy) < 0.8f ? _airStill + dt : 0f;
+                    raw = _airStill < 0.08f && _airTime < 4f;
+                }
+            }
+            if (!on || busy) raw = false;
+            _airVy = Mathf.Lerp(_airVy, vy, 1f - Mathf.Exp(-14f * dt));
 
-            Vector3 yawFwd = _root.forward;
-            float along = speed > 0.3f ? Vector3.Dot(_swimVel / speed, yawFwd) : 1f;
-            _swimBack = Mathf.Lerp(_swimBack, along < -0.25f ? 1f : 0f, 1f - Mathf.Exp(-3f * dt));
-            // Flat out in the water: always under the surface, and at the surface once there is way on.
-            float flat = _swimUnder ? Mathf.Max(_swimMove01, 0.75f) : _swimMove01;
-            _swimFlat = Mathf.Lerp(_swimFlat, flat, 1f - Mathf.Exp(-3f * dt));
+            _airNow = raw;
+            if (raw)
+            {
+                _airTime += dt;
+                _airStill = told ? 0f : _airStill;
+            }
+            // The fastest it was falling in the last moments, which is what it lands at: the frame it touches down its
+            // speed is already nothing.
+            _airFallPeakAge += dt;
+            if (raw && -vy > _airFallPeak) { _airFallPeak = -vy; _airFallPeakAge = 0f; }
+            if (_airFallPeakAge > 0.25f) _airFallPeak = raw ? Mathf.Max(0f, -vy) : 0f;
+
+            if (!raw && _airWas)
+            {
+                if (on && !busy && _airTime > 0.2f && _airFallPeak > LandSoft)
+                {
+                    _landAmp = Mathf.InverseLerp(LandSoft, LandHard, _airFallPeak);
+                    _landT = 0f;
+                }
+                _airTime = 0f;
+                _airFallPeak = 0f;
+                _airStill = 0f;
+            }
+            _airWas = raw;
+
+            bool show = raw && (_airTime > AirGrace || !told);
+            _air01 = Mathf.Lerp(_air01, show ? 1f : 0f, 1f - Mathf.Exp(-(show ? 10f : 16f) * dt));
+            if (!show && _air01 < 0.002f) _air01 = 0f;
+            bool flail = show && _airTime > FlailAfter && _airVy < -2f;
+            _airFlail01 = Mathf.Lerp(_airFlail01, flail ? 1f : 0f, 1f - Mathf.Exp(-(flail ? 3f : 10f) * dt));
+            // Coming down: the arms flap and the legs pedal from the start of the fall, on a beat that quickens into the
+            // flail.
+            bool falling = show && _airVy < -1f;
+            _airFall01 = Mathf.Lerp(_airFall01, falling ? 1f : 0f, 1f - Mathf.Exp(-(falling ? 4f : 10f) * dt));
+            _airFlap = Mathf.Repeat(_airFlap + dt * Mathf.Lerp(1.4f, 2.6f, _airFlail01) * 2f * Mathf.PI, 2f * Mathf.PI);
+
+            // The landing: down fast, held a moment, up again slower, all of it longer the harder the landing.
+            if (_landT < 10f)
+            {
+                _landT += dt;
+                float down = 0.09f, hold = 0.04f + 0.14f * _landAmp, up = 0.3f + 0.55f * _landAmp;
+                float k = _landT < down ? Smooth01(_landT / down)
+                    : _landT < down + hold ? 1f
+                    : 1f - Smooth01((_landT - down - hold) / up);
+                if (_landT >= down + hold + up || busy) { _landT = 10f; k = 0f; }
+                _landDip = _landAmp * k;
+                _landHands = _landAmp >= LandHandsFrom ? k * Mathf.InverseLerp(LandHandsFrom, 1f, _landAmp) * 0.5f + k * 0.5f : 0f;
+            }
+            else { _landDip = 0f; _landHands = 0f; }
+        }
+
+        /// <summary>How far each ankle is moved from where it stands while off the ground, in world space.</summary>
+        private void AirFeet(Vector3 bodyFwd, out Vector3 left, out Vector3 right)
+        {
+            Vector3 up = _root.up;
+            // 1 on the way up, 0 on the way down.
+            float rising = Mathf.InverseLerp(-2.5f, 2f, _airVy);
+            // Going up: the left knee drawn up ahead, the right foot trailing. Coming down: both knees bent, the feet
+            // pedaling in turn, harder in a long fall.
+            Vector3 upL = up * 0.30f + bodyFwd * 0.14f, upR = up * 0.10f - bodyFwd * 0.16f;
+            Vector3 downL = up * 0.14f + bodyFwd * 0.08f, downR = up * 0.14f + bodyFwd * 0.02f;
+            left = Vector3.Lerp(downL, upL, rising);
+            right = Vector3.Lerp(downR, upR, rising);
+            float pedal = Mathf.Max(0.6f * _airFall01, _airFlail01);
+            if (pedal > 0.001f)
+            {
+                float c = Mathf.Cos(_airFlap), sn = Mathf.Sin(_airFlap);
+                left += (up * (0.12f + 0.12f * c) + bodyFwd * (0.16f * sn)) * pedal;
+                right += (up * (0.12f - 0.12f * c) - bodyFwd * (0.16f * sn)) * pedal;
+            }
         }
 
         /// <summary>
-        /// Lay the body along the way it is going: head first, or feet first and chest to the sky when that way is
-        /// backward, climbing or diving with the swim. Upright and facing the player's way when treading water at the
-        /// surface. Turned about the shoulders, so the head stays where the view is, with a gentle bob.
+        /// One hand off the ground, the arm held out nearly straight the whole time: out and forward on the way up,
+        /// swinging up and out on the way down, and flapping all the while, both arms together, harder as the fall
+        /// goes on and wheeling in turn in a long one. Only the arm's direction changes, never its length, so there is
+        /// no moment between the two where the elbows fold. <paramref name="reach"/> is the arm's length to the palm.
+        /// </summary>
+        private HandGrip AirHand(Vector3 shoulder, Vector3 up, Vector3 fwd, Vector3 outward, float side, float reach)
+        {
+            float rising = Mathf.InverseLerp(-2.5f, 2f, _airVy);
+            float a = _airFlap + (side > 0f ? 0f : Mathf.PI * _airFlail01);
+            float flap = Mathf.Sin(a) * (0.2f + 0.3f * _airFall01);
+            Vector3 riseDir = (up * (0.05f + flap) + outward * 0.75f + fwd * 0.55f).normalized;
+            Vector3 fallDir = (up * (0.45f + flap) + outward * 0.8f + fwd * (0.15f + 0.35f * Mathf.Cos(a) * _airFlail01)).normalized;
+            Vector3 dir = Vector3.Slerp(fallDir, riseDir, rising);
+            return new HandGrip
+            {
+                On = true,
+                Palm = shoulder + dir * (reach * 0.93f),
+                Normal = (-up + fwd * 0.3f).normalized,
+                Finger = dir,
+            };
+        }
+
+        /// <summary>One hand thrown down toward the deck ahead of its foot, landing hard.</summary>
+        private HandGrip LandHand(Quaternion ixYawRot, Vector3 footLocal, float side, Vector3 fwd)
+        {
+            Vector3 at = _root.TransformPoint(_ixOffset + ixYawRot * (footLocal + new Vector3(side * 0.10f, -0.05f, 0.36f)));
+            return new HandGrip { On = true, Palm = at, Normal = -_root.up, Finger = fwd };
+        }
+
+        // ---- swimming -------------------------------------------------------------------------------------
+
+        private void TrackSwim(float dt, bool start)
+        {
+            Vector3 yawFwd = _root.forward;
+            // At the surface the sea carries a swimmer up and down with every swell, which is not swimming: only the way
+            // across the water counts there. Under the surface the climb and the dive are the swim's own.
+            Vector3 vel = _swimVel;
+            if (!_swimUnder) vel.y = 0f;
+            if (start || _swimDir.sqrMagnitude < 0.5f)
+            {
+                _swimVelSmooth = vel;
+                _swimDir = yawFwd;
+                _swimSeaShift = 0f;
+            }
+            // Eased, so a way read off one frame's movement (or a crewmate's, off the network) does not jitter.
+            _swimVelSmooth = Vector3.Lerp(_swimVelSmooth, vel, 1f - Mathf.Exp(-6f * dt));
+            float speed = _swimVelSmooth.magnitude;
+            float move = Mathf.Clamp01((speed - 0.3f) / 1.2f);
+            _swimMove01 = Mathf.Lerp(_swimMove01, move, 1f - Mathf.Exp(-3f * dt));
+            // Like the walk's steps, one stroke per so many meters swum, so a swim held on run strokes about twice as fast.
+            // Treading water keeps a slow beat of its own.
+            float rate = Mathf.Clamp(speed / SwimMetersPerStroke, SwimTreadRate, 2.4f);
+            _swimPhase = Mathf.Repeat(_swimPhase + dt * rate * 2f * Mathf.PI, 2f * Mathf.PI);
+
+            float along = speed > 0.3f ? Vector3.Dot(_swimVelSmooth / speed, yawFwd) : 1f;
+            // Further round to start backing water than to stop, so a swim at about that angle does not flip between the two.
+            bool back = along < (_swimBack > 0.5f ? 0f : -0.25f);
+            _swimBack = Mathf.Lerp(_swimBack, back ? 1f : 0f, 1f - Mathf.Exp(-3f * dt));
+            // The way the body lies: the way the player faces, turning with them as quickly as on land. Under the surface
+            // it also climbs or dives with the swim.
+            Vector3 want = yawFwd;
+            if (_swimUnder && speed > 0.3f && !back)
+            {
+                float across = new Vector2(_swimVelSmooth.x, _swimVelSmooth.z).magnitude;
+                want = (yawFwd * across + Vector3.up * _swimVelSmooth.y).normalized;
+            }
+            _swimDir = Vector3.Slerp(_swimDir, want, 1f - Mathf.Exp(-25f * dt));
+            if (_swimDir.sqrMagnitude < 1e-6f) _swimDir = want;
+            else _swimDir.Normalize();
+            // Flat out in the water: always under the surface, and at the surface once there is way on. Backing water,
+            // upright.
+            float flat = back ? 0f : _swimUnder ? Mathf.Max(_swimMove01, 0.75f) : _swimMove01;
+            _swimFlat = Mathf.Lerp(_swimFlat, flat, 1f - Mathf.Exp(-3f * dt));
+            _swimSurf = start ? (_swimUnder ? 0f : 1f) : Mathf.Lerp(_swimSurf, _swimUnder ? 0f : 1f, 1f - Mathf.Exp(-3f * dt));
+        }
+
+        /// <summary>
+        /// How much of the breaststroke the limbs do, against sculling and pedaling: none without way on, so a swimmer
+        /// hanging still under the surface lies flat and sculls instead of stroking on the spot.
+        /// </summary>
+        private float SwimStrokeW { get { return Mathf.Min(_swimFlat, _swimMove01); } }
+
+        /// <summary>
+        /// Lay the body along the way it is going, head first, climbing or diving with the swim. Upright and facing the
+        /// player's way when treading water at the surface, and leaning back when backing water. Turned about the
+        /// shoulders, so the head stays where the view is, with a gentle bob.
         /// </summary>
         private void PlaceSwimming(Quaternion ixYawRot)
         {
             Quaternion yaw = _root.rotation * ixYawRot;
             Vector3 yawFwd = yaw * Vector3.forward;
-            float speed = _swimVel.magnitude;
-            Vector3 moveDir = speed > 0.3f ? _swimVel / speed : yawFwd;
+            Quaternion upright = Quaternion.LookRotation(yawFwd, Vector3.up);
+            // Treading water, leaning a little forward over the hands. Backing water, leaning back as they push it ahead.
+            Quaternion rotTread = Quaternion.AngleAxis(SwimTreadLeanDeg, yaw * Vector3.right) * upright;
+            Quaternion rotBack = Quaternion.AngleAxis(-SwimBackLeanDeg, yaw * Vector3.right) * upright;
+            // Lying flat at the surface the body slopes up to the head, hips lower. Under the surface it lies straight
+            // along the swim.
+            float slopeDeg = _swimSurf * SwimSlopeDeg;
+            Vector3 headDir = _swimDir + Vector3.up * Mathf.Tan(slopeDeg * Mathf.Deg2Rad);
+            Quaternion rotSwim = SwimAlong(headDir, Vector3.down, yawFwd);
+            Quaternion rot = Quaternion.Slerp(Quaternion.Slerp(rotTread, rotBack, _swimBack), rotSwim, _swimFlat);
 
-            Quaternion rotSwim = Quaternion.Slerp(SwimAlong(moveDir, Vector3.down, yawFwd), SwimAlong(-moveDir, Vector3.up, yawFwd), _swimBack);
-            Quaternion rotTread = Quaternion.LookRotation(yawFwd, Vector3.up);
-            Quaternion rot = Quaternion.Slerp(rotTread, rotSwim, _swimFlat);
-
+            // A gentle bob on the beat of the stroke.
+            float bob = 0.03f * Mathf.Sin(_swimPhase);
             Vector3 shoulderOffset = _shoulderMidRoot - _bodyBaseLocalPos;
-            Vector3 pivot = _root.TransformPoint(_bodyBaseLocalPos + _ixOffset + ixYawRot * shoulderOffset)
-                            + Vector3.up * (0.03f * Mathf.Sin(_swimPhase));
+            Vector3 pivot = _root.TransformPoint(_bodyBaseLocalPos + _ixOffset + ixYawRot * shoulderOffset);
+            // At the surface, onto the sea that is really under the shoulders: down into a trough the game is holding
+            // the swimmer above, up a little on a crest that would bury them. Eased, and only so far either way.
+            float seaShift = 0f, sea;
+            bool seaLive;
+            if (_swimSurf > 0.01f && SeaHeight.At(_swimSea, pivot, out sea, out seaLive) && seaLive)
+                seaShift = Mathf.Clamp(sea + SwimShoulderOverSea - pivot.y, -SwimSeaDown, SwimSeaUp) * _swimSurf;
+            _swimSeaShift = Mathf.Lerp(_swimSeaShift, seaShift, 1f - Mathf.Exp(-8f * Time.deltaTime));
+            pivot += Vector3.up * (bob + _swimSeaShift);
             Vector3 pos = pivot - rot * shoulderOffset;
             var t = _instance.transform;
             t.position = Vector3.Lerp(t.position, pos, _swim01);
@@ -1708,11 +2000,10 @@ namespace SailwindPlayerModel
             return Quaternion.LookRotation(chest.normalized, headDir);
         }
 
-        /// <summary>Where a breaststroke is in its cycle, and which way round it goes (backward, it runs in reverse).</summary>
-        private float SwimStroke(float offset)
+        /// <summary>Where the swim is in its cycle, 0 to 1, <paramref name="offset"/> of a cycle on.</summary>
+        private float SwimCycle(float offset)
         {
-            float t = Mathf.Repeat(_swimPhase / (2f * Mathf.PI) + offset, 1f);
-            return _swimBack > 0.5f ? 1f - t : t;
+            return Mathf.Repeat(_swimPhase / (2f * Mathf.PI) + offset, 1f);
         }
 
         private void PoseSwimLegs(Quaternion ixYawRot)
@@ -1720,92 +2011,112 @@ namespace SailwindPlayerModel
             Transform body = _instance.transform;
             Vector3 up = body.up, fwd = body.forward, right = body.right;
             float kf = BodyTuning.CrouchKneeForward.Value;
-            // The kick comes a moment after the arms, the way a breaststroke goes.
-            float t = SwimStroke(-0.25f);
-            SwimLeg(_bUpperLegL, _bLowerLegL, _thighLenL, _shinLenL, _footLocalL, _thighAimLocalL, _shinAimLocalL, kf, _bFootL, _footRotRootL, _qFootL, ixYawRot, up, fwd, -right, t);
-            SwimLeg(_bUpperLegR, _bLowerLegR, _thighLenR, _shinLenR, _footLocalR, _thighAimLocalR, _shinAimLocalR, kf, _bFootR, _footRotRootR, _qFootR, ixYawRot, up, fwd, right, t);
+            // The kick shares the arms' cycle: its keys already put it after the pull. Treading, the legs pedal in turn.
+            float kick = SwimCycle(0f);
+            SwimLeg(_bUpperLegL, _bLowerLegL, _thighLenL, _shinLenL, _footLocalL, _thighAimLocalL, _shinAimLocalL, kf, _bFootL, _footRotRootL, _qFootL, ixYawRot, up, fwd, -right, kick, SwimCycle(0f));
+            SwimLeg(_bUpperLegR, _bLowerLegR, _thighLenR, _shinLenR, _footLocalR, _thighAimLocalR, _shinAimLocalR, kf, _bFootR, _footRotRootR, _qFootR, ixYawRot, up, fwd, right, kick, SwimCycle(0.5f));
         }
 
         /// <summary>
-        /// One leg through a frog kick: trailing straight while the body glides, heels drawn up with the knees out, then
-        /// swept out and back together. Treading water, the same shapes at a slower, smaller pedal.
+        /// One leg. Swimming, a frog kick on the stroke's beat: the heels draw up as the hands come in, and the feet push
+        /// out wide and back to straight as the hands go forward, round a loop with no hold. With no way on, treading
+        /// water or backing it or hanging under the surface, a slow pedal with the knees toward the chest's side.
+        /// Blended between the two as the swim picks up or dies away. The foot stays square to the shin, as it stands.
         /// </summary>
         private void SwimLeg(Transform hip, Transform knee, float a, float b, Vector3 footLocal, Vector3 thighAim, Vector3 shinAim, float kf,
-            Transform foot, Quaternion footRotRoot, Quaternion footBind, Quaternion ixYawRot, Vector3 up, Vector3 fwd, Vector3 outward, float t)
+            Transform foot, Quaternion footRotRoot, Quaternion footBind, Quaternion ixYawRot, Vector3 up, Vector3 fwd, Vector3 outward,
+            float kickT, float pedalT)
         {
             if (hip == null || knee == null) return;
             Vector3 h = hip.position;
             float leg = a + b;
-            float trail, wide, forward;
-            if (t < 0.45f)                       // gliding, legs together behind
-            {
-                float k = Smooth01(t / 0.45f);
-                trail = Mathf.Lerp(0.96f, 0.94f, k); wide = Mathf.Lerp(0.07f, 0.06f, k); forward = 0f;
-            }
-            else if (t < 0.72f)                  // heels drawn up, knees out
-            {
-                float k = Smooth01((t - 0.45f) / 0.27f);
-                trail = Mathf.Lerp(0.94f, 0.45f, k); wide = Mathf.Lerp(0.06f, 0.3f, k); forward = Mathf.Lerp(0f, 0.12f, k);
-            }
-            else                                 // swept out and back together
-            {
-                float k = Smooth01((t - 0.72f) / 0.28f);
-                trail = Mathf.Lerp(0.45f, 0.96f, k); wide = Mathf.Lerp(0.3f, 0.07f, Mathf.Max(0f, k * 2f - 1f)) + 0.18f * Mathf.Sin(k * Mathf.PI); forward = Mathf.Lerp(0.12f, 0f, k);
-            }
-            // Treading water is the same kick, smaller and more upright.
-            float size = Mathf.Lerp(0.55f, 1f, _swimMove01);
-            Vector3 target = h - up * (leg * Mathf.Lerp(0.8f, trail, size)) + outward * (wide * size * leg * 0.55f) + fwd * (forward * size * leg * 0.5f);
+
+            // The kick, in leg lengths from the hip: along the body, toward the back (heels up), and out to its side. Drawn
+            // up most with the hands under the chin, and widest just after, as the feet push out.
+            float th = kickT * 2f * Mathf.PI;
+            float draw = 0.5f - 0.5f * Mathf.Cos(th);
+            float trail = 0.97f - 0.40f * draw, heel = 0.10f * draw;
+            float wide = 0.05f + 0.10f * (1f + Mathf.Cos(th - 1.25f * Mathf.PI));
+            Vector3 strokeF = h - up * (leg * trail) - fwd * (leg * heel) + outward * (leg * wide);
+            // Knees drop toward the chest's side and a little apart, never folding back through the body.
+            Vector3 strokePole = (fwd + outward * 0.35f).normalized;
+
+            // The pedal: each foot round a small circle under the knee, half a turn behind the other.
+            float c = Mathf.Cos(pedalT * 2f * Mathf.PI), s = Mathf.Sin(pedalT * 2f * Mathf.PI);
+            Vector3 treadF = h - up * (leg * (0.8f + 0.06f * c)) + fwd * (leg * (0.16f + 0.08f * s)) + outward * (leg * 0.07f);
+            Vector3 treadPole = (fwd + outward * 0.4f).normalized;
+
+            float strokeW = SwimStrokeW;
+            Vector3 target = Vector3.Lerp(treadF, strokeF, strokeW);
+            Vector3 swimPole = Vector3.Slerp(treadPole, strokePole, strokeW);
             Vector3 standF = _root.TransformPoint(_ixOffset + ixYawRot * footLocal);
             Vector3 F = Vector3.Lerp(standF, target, _swim01);
-            // Knees out to the sides and toward the chest, never folding back through the body.
-            Vector3 pole = Vector3.Lerp(_root.rotation * ixYawRot * Vector3.forward * kf, (fwd * 0.6f + outward).normalized, _swim01);
+            Vector3 pole = Vector3.Lerp(_root.rotation * ixYawRot * Vector3.forward * kf, swimPole, _swim01);
             SolveLegIk(_root, hip, knee, a, b, _root.InverseTransformPoint(F), thighAim, shinAim, kf, Vector3.zero, foot, footRotRoot, footBind,
                 0f, Vector3.zero, Quaternion.identity, pole);
         }
 
         /// <summary>
-        /// One hand through a breaststroke: reaching out ahead of the head, sweeping wide and back, tucking in under the
-        /// chin, then pushing forward again. Backward, the same path in reverse, which is what sculling backward looks
-        /// like. Treading water, the same shapes, smaller and in front of the chest.
+        /// One hand through a breaststroke, round a loop at a steady beat: out ahead of the head with the hands close,
+        /// sweeping wide as they pull back, in under the chin, and straight forward again. The palm always faces the way
+        /// the chest does and the fingers run along the arm. <paramref name="up"/> is toward the head,
+        /// <paramref name="fwd"/> the way the chest faces, and <paramref name="reach"/> the arm's length to the palm,
+        /// which the whole path is sized to.
         /// </summary>
-        private HandGrip SwimHand(Vector3 shoulder, Vector3 up, Vector3 fwd, Vector3 outward, float t)
+        private static HandGrip StrokeHand(Vector3 shoulder, Vector3 up, Vector3 fwd, Vector3 outward, float t, float reach)
         {
-            float ahead, wide, under;
-            if (t < 0.3f)                        // reaching, hands together out in front
-            {
-                float k = Smooth01(t / 0.3f);
-                ahead = Mathf.Lerp(0.48f, 0.44f, k); wide = Mathf.Lerp(0.1f, 0.16f, k); under = Mathf.Lerp(0.04f, 0.08f, k);
-            }
-            else if (t < 0.6f)                   // sweeping out and back
-            {
-                float k = Smooth01((t - 0.3f) / 0.3f);
-                ahead = Mathf.Lerp(0.44f, 0.12f, k); wide = Mathf.Lerp(0.16f, 0.42f, k); under = Mathf.Lerp(0.08f, 0.2f, k);
-            }
-            else if (t < 0.78f)                  // tucked in under the chin
-            {
-                float k = Smooth01((t - 0.6f) / 0.18f);
-                ahead = Mathf.Lerp(0.12f, 0.16f, k); wide = Mathf.Lerp(0.42f, 0.11f, k); under = Mathf.Lerp(0.2f, 0.22f, k);
-            }
-            else                                 // pushed forward again
-            {
-                float k = Smooth01((t - 0.78f) / 0.22f);
-                ahead = Mathf.Lerp(0.16f, 0.48f, k); wide = Mathf.Lerp(0.11f, 0.1f, k); under = Mathf.Lerp(0.22f, 0.04f, k);
-            }
-            float size = Mathf.Lerp(0.6f, 1f, _swimMove01);
-            Vector3 palm = shoulder + up * (ahead * size) + outward * (wide * size) + fwd * (under * size);
-            Vector3 finger = palm - shoulder;
+            // In arm's reaches from the shoulder: toward the head, out to its side (below zero is in toward the other
+            // hand), and to the chest's side. Wide only on the pull, the first half; the return comes in close.
+            float th = t * 2f * Mathf.PI;
+            float ahead = 0.61f + 0.31f * Mathf.Cos(th);
+            float wide = -0.12f + 0.50f * Mathf.Max(0f, Mathf.Sin(th));
+            float under = 0.10f + 0.10f * (1f - Mathf.Cos(th));
+            Vector3 arm = up * ahead + outward * wide + fwd * under;
             return new HandGrip
             {
                 On = true,
-                Palm = palm,
-                Normal = -fwd,
-                Finger = finger.sqrMagnitude > 1e-6f ? finger.normalized : up,
+                Palm = shoulder + arm * reach,
+                Normal = fwd,
+                Finger = arm.normalized,
             };
         }
 
         /// <summary>
-        /// Turn the head toward what the player is looking at, up to most of a turn away from where the face already
-        /// points. Swimming flat, the body lies along the swim and the head is what looks around.
+        /// One hand sculling: out in front of the chest below the shoulder, sweeping out and in with the palm down and
+        /// tipped toward the way it is moving, with a little forward and back so the path is a flat figure eight.
+        /// Treading water, backing it, and hanging still under the surface.
+        /// </summary>
+        private static HandGrip ScullHand(Vector3 shoulder, Vector3 up, Vector3 fwd, Vector3 outward, float t)
+        {
+            float s = Mathf.Sin(t * 2f * Mathf.PI), c = Mathf.Cos(t * 2f * Mathf.PI);
+            Vector3 palm = shoulder - up * 0.24f + fwd * (0.24f + 0.04f * Mathf.Sin(t * 4f * Mathf.PI)) + outward * (0.16f + 0.12f * s);
+            return new HandGrip
+            {
+                On = true,
+                Palm = palm,
+                Normal = (-up + outward * (0.5f * c)).normalized,
+                Finger = (fwd + outward * 0.35f).normalized,
+            };
+        }
+
+        /// <summary>A grip <paramref name="k"/> of the way from <paramref name="a"/> to <paramref name="b"/>.</summary>
+        private static HandGrip BlendGrip(HandGrip a, HandGrip b, float k)
+        {
+            if (k <= 0f) return a;
+            if (k >= 1f) return b;
+            return new HandGrip
+            {
+                On = true,
+                Palm = Vector3.Lerp(a.Palm, b.Palm, k),
+                Normal = Vector3.Slerp(a.Normal, b.Normal, k),
+                Finger = Vector3.Slerp(a.Finger, b.Finger, k),
+            };
+        }
+
+        /// <summary>
+        /// Turn the head toward what the player is looking at, up to <see cref="SwimLookMaxDeg"/> away from where the face
+        /// already points. Swimming flat, the body lies along the swim and the head is what looks around. The neck takes
+        /// part of the turn and the head the rest, so no one joint bends past what a neck can.
         /// </summary>
         private void LookHead(Quaternion ixYawRot, float weight)
         {
@@ -1814,15 +2125,24 @@ namespace SailwindPlayerModel
             Vector3 view = yaw * Quaternion.Euler(-_lookPitch, 0f, 0f) * Vector3.forward;
             Vector3 face = _bHead.rotation * _headFwdLocal;
             if (face.sqrMagnitude < 1e-6f || view.sqrMagnitude < 1e-6f) return;
-            Vector3 want = Vector3.RotateTowards(face.normalized, view.normalized, 70f * Mathf.Deg2Rad, 0f);
-            _bHead.rotation = Quaternion.FromToRotation(face.normalized, Vector3.Slerp(face.normalized, want, weight)) * _bHead.rotation;
+            face.Normalize();
+            Vector3 want = Vector3.RotateTowards(face, view.normalized, SwimLookMaxDeg * Mathf.Deg2Rad, 0f);
+            Vector3 goal = Vector3.Slerp(face, want, weight);
+            if (_bNeck != null)
+            {
+                Quaternion all = Quaternion.FromToRotation(face, goal);
+                _bNeck.rotation = Quaternion.Slerp(Quaternion.identity, all, SwimNeckShare) * _bNeck.rotation;
+                face = (_bHead.rotation * _headFwdLocal).normalized;
+            }
+            _bHead.rotation = Quaternion.FromToRotation(face, goal) * _bHead.rotation;
         }
 
         // ---- knocked down --------------------------------------------------------------------------------
 
         /// <summary>
-        /// A ragdoll or a get-up writes the hips bone's place and turn and the head's turn directly, and nothing in the
-        /// ordinary pose puts them back, so they return to their rest pose at the start of every frame.
+        /// A ragdoll or a get-up writes the hips bone's place and turn and the head's turn directly, and swimming turns the
+        /// neck and head to look around. Nothing in the ordinary pose puts them back, so they return to their rest pose at
+        /// the start of every frame.
         /// </summary>
         private void ResetRagdollBones()
         {
@@ -1832,6 +2152,7 @@ namespace SailwindPlayerModel
                 _bPelvis.localRotation = _qPelvis;
             }
             if (_bHead != null) _bHead.localRotation = _qHead;
+            if (_bNeck != null) _bNeck.localRotation = _qNeck;
         }
 
         /// <summary>
@@ -2674,15 +2995,40 @@ namespace SailwindPlayerModel
                 poleL = -bodyUp - bodyRight * 0.6f;
                 blendSpeed = 10f;
             }
-            // Swimming with nothing in the hands: sculling, or the crawl.
+            // Swimming with nothing in the hands: sculling upright, the breaststroke lying flat.
             else if (_swim01 > 0.3f && !carry && _bShoulderR != null && _bShoulderL != null)
             {
-                float stroke = SwimStroke(0f);
-                gr = SwimHand(_bShoulderR.position, bodyUp, bodyFwd, bodyRight, stroke);
-                gl = SwimHand(_bShoulderL.position, bodyUp, bodyFwd, -bodyRight, stroke);
+                float stroke = SwimCycle(0f);
+                Vector3 sR = _bShoulderR.position, sL = _bShoulderL.position;
+                float strokeW = SwimStrokeW;
+                float reachR = _armR.Ready ? _armR.Length + _armR.PalmReach : 0.58f, reachL = _armL.Ready ? _armL.Length + _armL.PalmReach : 0.58f;
+                gr = BlendGrip(ScullHand(sR, bodyUp, bodyFwd, bodyRight, stroke), StrokeHand(sR, bodyUp, bodyFwd, bodyRight, stroke, reachR), strokeW);
+                gl = BlendGrip(ScullHand(sL, bodyUp, bodyFwd, -bodyRight, stroke), StrokeHand(sL, bodyUp, bodyFwd, -bodyRight, stroke, reachL), strokeW);
                 // Elbows out to the sides and a little toward the feet, never through the chest.
                 poleR = (bodyRight - bodyUp * 0.4f).normalized;
                 poleL = (-bodyRight - bodyUp * 0.4f).normalized;
+                blendSpeed = 12f;
+            }
+            // A hard landing with nothing in the hands: arms thrown down toward the deck.
+            else if (_landHands > 0.25f && !carry && !gr.On && !gl.On && _seat01 <= 0.01f && _lie01 <= 0.01f)
+            {
+                Quaternion landYaw = Quaternion.Euler(0f, _ixYaw, 0f);
+                gr = LandHand(landYaw, _footLocalR, 1f, bodyFwd);
+                gl = LandHand(landYaw, _footLocalL, -1f, bodyFwd);
+                poleR = (bodyRight - bodyFwd * 0.5f).normalized;
+                poleL = (-bodyRight - bodyFwd * 0.5f).normalized;
+                blendSpeed = 16f;
+            }
+            // Off the ground with nothing in the hands and nothing being worked: arms out for balance.
+            // Also while a swim is still fading out under a jump from the water: the swim's arms above stop at 0.3.
+            else if (_air01 > 0.3f && !carry && !gr.On && !gl.On && _seat01 <= 0.01f && _lie01 <= 0.01f
+                && _bShoulderR != null && _bShoulderL != null)
+            {
+                float airReachR = _armR.Ready ? _armR.Length + _armR.PalmReach : 0.58f, airReachL = _armL.Ready ? _armL.Length + _armL.PalmReach : 0.58f;
+                gr = AirHand(_bShoulderR.position, bodyUp, bodyFwd, bodyRight, 1f, airReachR);
+                gl = AirHand(_bShoulderL.position, bodyUp, bodyFwd, -bodyRight, -1f, airReachL);
+                poleR = (bodyRight - bodyUp * 0.6f - bodyFwd * 0.3f).normalized;
+                poleL = (-bodyRight - bodyUp * 0.6f - bodyFwd * 0.3f).normalized;
                 blendSpeed = 12f;
             }
             float wrist = ItemPoseTuning.MaxWristBend.Value;

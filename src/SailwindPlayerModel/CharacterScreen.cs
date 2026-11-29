@@ -35,8 +35,11 @@ namespace SailwindPlayerModel
         private static bool _dirty;                 // choices changed since opening
         private static bool _normalized;            // slot indices folded into the live rig's ranges
         private static PlayerAppearance _working;     // edited copy; committed when the screen closes
+        // The general styles and fills are SailwindUi's, picked up in BuildStyles whenever it has built them again
+        // (_kitBuild is the build they came from). Only the styles this screen alone uses are made here.
         private static GUIStyle _panel, _title, _label, _button, _small, _row, _rowOn, _field;
         private static Texture2D _panelTex, _titleTex, _rowHoverTex;
+        private static int _kitBuild;
 
         // OUTFITS. The picked row is the one Update, Rename and Delete act on; -1 is "Current look". _currentLook holds the
         // look that was on before the last outfit was tried, and clicking its row swaps that with what is on now, so the
@@ -75,10 +78,8 @@ namespace SailwindPlayerModel
         // long color name such as "Dark brown" is never cut off.
         private static float _labelW = 130f, _valueW = 90f, _arrowW = 34f, _randomW = 120f, _doneW = 140f;
         private const string DoneText = "Done  (Esc)";
-        // The stock skin with only its scrollbars sized to _s. GUI.skin goes back to the stock skin at the
-        // start of every OnGUI call, so this never reaches another mod's panel. Null keeps the stock skin.
+        // SailwindUi's skin: the stock one with its scrollbars sized to _s. Null keeps the stock skin.
         private static GUISkin _skin;
-        private static bool _skinFailed;
         // COLORS. The Colors section edits one target at a time, chosen on its Paint row (_paintTarget): the whole body
         // (BodyPart) or one worn part, whose cloth, trim, leather and metal follow the body's until given their own.
         // A swatch click opens the picker (DrawPickerPopup) for (_pickPart, _pickColor), on the base color or, with
@@ -113,11 +114,11 @@ namespace SailwindPlayerModel
         private const int PartsTab = 0, ColorsTab = 1;
         private static int _tab = PartsTab;
         private static Vector2 _colorsScroll;
-        // FLAT CONTROLS in the parchment palette, in place of Unity's grey bevelled ones: a fill with an ink edge,
-        // lighter at rest, warmer under the mouse, darker pressed, and dark with light text when chosen (a tab, an open
-        // list). Made for the edge width of the current scale (FlatTextures).
-        private static Texture2D _flatRest, _flatHover, _flatPress, _flatOn, _flatField, _scrollTrack, _scrollThumb;
+        // SailwindUi's flat control fills and the width of their ink edge at the current scale, for the dropdowns and
+        // steppers made here.
+        private static Texture2D _flatRest, _flatPress, _flatOn;
         private static int _flatEdge;
+        private static readonly string[] TabNames = { "Parts", "Colors" };
         private static GUIStyle _dropOn, _tabOff, _tabOn, _stepBox, _stepArrow, _stepValue;
         private static float _tabW = 110f;
 
@@ -385,7 +386,7 @@ namespace SailwindPlayerModel
                     {
                         if (!_stylesBuilt || Mathf.Abs(s - _s) > 0.0005f) BuildStyles(s, true);
                         float need = RequiredPanelWidth(), room = PanelWidth();
-                        if (need <= room || _s <= MinScale || pass >= 3) break;
+                        if (need <= room || _s <= MinScale || pass >= 3 || _scaleFailed) break;
                         s = Mathf.Max(MinScale, _s * room / need * 0.98f);
                     }
                 }
@@ -410,54 +411,42 @@ namespace SailwindPlayerModel
         }
 
         /// <summary>
-        /// Build every style at scale s. Full builds also measure the text columns and size the scrollbars.
-        /// The fallback after a failure (full false) is the fixed 1080p layout with the stock scrollbars.
+        /// Take SailwindUi's styles at scale s and build this screen's own from them. Full builds also measure the text
+        /// columns. The fallback after a failure (full false) is the fixed 1080p layout with the stock scrollbars, and
+        /// it is also what this gets if SailwindUi could not build its styles.
         /// </summary>
         private static void BuildStyles(float s, bool full)
         {
-            _s = s;
-            // Sailwind's own parchment palette and typeface - see SailwindSkin for where the values come
-            // from and why the font is usable at all (the game has no TextMeshPro, so its real
-            // UnityEngine.Font assets can be assigned straight onto a GUIStyle).
-            // Textures once: styles are rebuilt whenever the scale changes, and a Texture2D per build would leak.
-            if (_panelTex == null) _panelTex = SailwindSkin.SolidTexture(SailwindSkin.Parchment);
-            if (_titleTex == null) _titleTex = SailwindSkin.SolidTexture(SailwindSkin.ParchmentDark);
-
-            // Called before Draw sets our skin, so this is the stock skin. Its margins are scaled along with
-            // everything else rather than inherited as fixed pixels.
-            var stock = GUI.skin;
-
-            _panel = new GUIStyle(stock.box) { padding = Offset(18, 18, 14, 14), margin = Scaled(stock.box.margin, s), alignment = TextAnchor.UpperLeft };
-            _panel.normal.background = _panelTex;
-
-            _title = new GUIStyle(stock.label)
+            if (full) SailwindUi.Ensure(s);
+            else SailwindUi.EnsureFixed();
+            if (SailwindUi.Fallback)
             {
-                fontSize = (int)Px(24f), fontStyle = FontStyle.Bold, wordWrap = true,
-                alignment = TextAnchor.MiddleLeft, padding = Offset(12, 12, 8, 8), margin = Scaled(stock.label.margin, s),
-            }.WithFont();
-            _title.normal.textColor = SailwindSkin.Parchment;   // light on the dark title band
-            _title.normal.background = _titleTex;
+                full = false;
+                _scaleFailed = true;
+            }
+            _s = SailwindUi.Scale;
+            _kitBuild = SailwindUi.Build;
 
-            _label = new GUIStyle(stock.label)
-            {
-                fontSize = (int)Px(19f), wordWrap = false, padding = Offset(4, 4, 6, 6), margin = Scaled(stock.label.margin, s),
-            }.WithFont();
-            _label.normal.textColor = SailwindSkin.InkColor;
-
-            _small = new GUIStyle(_label) { fontSize = (int)Px(16f), fontStyle = FontStyle.Italic, wordWrap = true };
-            _small.normal.textColor = SailwindSkin.InkFaint;
-
-            _section = new GUIStyle(_label) { fontSize = (int)Px(17f), fontStyle = FontStyle.Bold, padding = Offset(4, 4, 8, 2) };
-            // Darker than the faint ink, which was too light to read on the parchment: between the title band and the ink.
-            _section.normal.textColor = Color.Lerp(SailwindSkin.ParchmentDark, SailwindSkin.InkColor, 0.4f);
-
-            _button = new GUIStyle(stock.button)
-            {
-                fontSize = (int)Px(19f), padding = Offset(10, 10, 5, 5), margin = Scaled(stock.button.margin, s),
-            }.WithFont();
-            FlatTextures(s);
-            Flat(_button);
-            _buttonH = Mathf.Ceil(_button.CalcSize(new GUIContent("Ag")).y);
+            _panel = SailwindUi.Panel;
+            _title = SailwindUi.Title;
+            _label = SailwindUi.Label;
+            _small = SailwindUi.Small;
+            _section = SailwindUi.Section;
+            _button = SailwindUi.Button;
+            _tabOff = SailwindUi.TabOff;
+            _tabOn = SailwindUi.TabOn;
+            _row = SailwindUi.Row;
+            _rowOn = SailwindUi.RowOn;
+            _field = SailwindUi.Field;
+            _panelTex = SailwindUi.PanelFill;
+            _titleTex = SailwindUi.BandFill;
+            _rowHoverTex = SailwindUi.RowHoverFill;
+            _flatRest = SailwindUi.FrameRest;
+            _flatPress = SailwindUi.FramePress;
+            _flatOn = SailwindUi.FrameOn;
+            _flatEdge = SailwindUi.Edge;
+            _skin = SailwindUi.Skin;
+            _buttonH = SailwindUi.ButtonHeight;
 
             // A dropdown's button: text on the left, room on the right for the chevron and the dot (DropDecor).
             _drop = new GUIStyle(_button) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip, padding = Offset(10, 30, 5, 5) };
@@ -467,10 +456,6 @@ namespace SailwindPlayerModel
             _dropOn = new GUIStyle(_drop);
             _dropOn.normal.background = _flatPress;
             _dropOn.hover.background = _flatPress;
-
-            _tabOff = new GUIStyle(_button) { padding = Offset(16, 16, 6, 6) };
-            _tabOn = new GUIStyle(_tabOff);
-            SetAll(_tabOn, _flatOn, SailwindSkin.Parchment);
 
             // A stepper: one framed box holding both arrows and the value between them.
             _stepBox = new GUIStyle { border = new RectOffset(_flatEdge, _flatEdge, _flatEdge, _flatEdge), padding = new RectOffset(_flatEdge, _flatEdge, _flatEdge, _flatEdge), margin = _button.margin };
@@ -483,31 +468,6 @@ namespace SailwindPlayerModel
             _sliderBare = new GUIStyle();
             _thumbBare = new GUIStyle { fixedWidth = Px(12f), fixedHeight = Px(22f) };
 
-            // Outfit rows: plain ink on the parchment, shaded under the mouse, and the picked one in the title band's
-            // colors. Clipped rather than wrapped, so a long name cannot push the column sideways.
-            if (_rowHoverTex == null)
-            {
-                Color shade = SailwindSkin.ParchmentDark;
-                shade.a = 0.25f;
-                _rowHoverTex = SailwindSkin.SolidTexture(shade);
-            }
-            _row = new GUIStyle(_label)
-            {
-                alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip, padding = Offset(8, 8, 5, 5), margin = Offset(0, 0, 1, 1),
-            };
-            _row.normal.background = null;
-            _row.hover.background = _rowHoverTex;
-            _row.hover.textColor = SailwindSkin.InkColor;
-            _row.active.background = _rowHoverTex;
-            _row.active.textColor = SailwindSkin.InkColor;
-            _rowOn = new GUIStyle(_row);
-            _rowOn.normal.background = _titleTex;
-            _rowOn.normal.textColor = SailwindSkin.Parchment;
-            _rowOn.hover.background = _titleTex;
-            _rowOn.hover.textColor = SailwindSkin.Parchment;
-            _rowOn.active.background = _titleTex;
-            _rowOn.active.textColor = SailwindSkin.Parchment;
-
             _tip.normal.background = _titleTex;
             // A list's rows: the outfit rows' text, with the shading drawn by DrawList.
             _listText = new GUIStyle(_row);
@@ -517,13 +477,6 @@ namespace SailwindPlayerModel
             _listTextOn = new GUIStyle(_listText);
             _listTextOn.normal.textColor = SailwindSkin.Parchment;
             _listRowH = Mathf.Ceil(_listText.CalcSize(new GUIContent("Ag")).y);
-
-            _field = new GUIStyle(stock.textField)
-            {
-                fontSize = (int)Px(19f), padding = Offset(6, 6, 5, 5), margin = Scaled(stock.textField.margin, s), clipping = TextClipping.Clip,
-            }.WithFont();
-            SetAll(_field, _flatField, SailwindSkin.InkColor);
-            _field.border = new RectOffset(_flatEdge, _flatEdge, _flatEdge, _flatEdge);
 
             _outfitButtonW = Px(100f);
             _labelW = Px(130f);
@@ -564,13 +517,6 @@ namespace SailwindPlayerModel
                 _doneW = Mathf.Max(_doneW, TextWidth(_button, DoneText) + slack);
                 foreach (var text in new[] { "Save new", "Update", "Rename", "Delete", ConfirmText })
                     _outfitButtonW = Mathf.Max(_outfitButtonW, TextWidth(_button, text) + slack);
-
-                BuildSkin(stock, s);
-            }
-            else if (_skin != null)
-            {
-                Object.Destroy(_skin);
-                _skin = null;
             }
 
             _stylesBuilt = true;
@@ -582,69 +528,6 @@ namespace SailwindPlayerModel
         {
             _measure.text = text;
             return Mathf.Ceil(style.CalcSize(_measure).x);
-        }
-
-        /// <summary>
-        /// Size the scrollbars to the scale. IMGUI finds a scrollbar's thumb and arrow buttons by name in
-        /// GUI.skin, so passing a bigger scrollbar style to BeginScrollView alone would leave a 15 px thumb in a
-        /// wide track; the skin has to carry them. A copy of the stock skin, with fresh scaled copies of the
-        /// stock scrollbar styles on each build so nothing is scaled twice. A failure keeps the stock
-        /// scrollbars for the session; the mouse wheel scrolls either way.
-        /// </summary>
-        private static void BuildSkin(GUISkin stock, float s)
-        {
-            if (_skinFailed || stock == null || stock == _skin) return;
-            try
-            {
-                if (_skin == null)
-                {
-                    _skin = Object.Instantiate(stock);
-                    _skin.hideFlags = HideFlags.HideAndDontSave;
-                }
-                _skin.verticalScrollbar = Scaled(stock.verticalScrollbar, s);
-                _skin.verticalScrollbarThumb = Scaled(stock.verticalScrollbarThumb, s);
-                // A plain track and a framed thumb, not Unity's grey ones.
-                SetAll(_skin.verticalScrollbar, _scrollTrack, SailwindSkin.InkColor);
-                _skin.verticalScrollbar.border = new RectOffset(0, 0, 0, 0);
-                SetAll(_skin.verticalScrollbarThumb, _scrollThumb, SailwindSkin.InkColor);
-                _skin.verticalScrollbarThumb.border = new RectOffset(_flatEdge, _flatEdge, _flatEdge, _flatEdge);
-                _skin.verticalScrollbarUpButton = Scaled(stock.verticalScrollbarUpButton, s);
-                _skin.verticalScrollbarDownButton = Scaled(stock.verticalScrollbarDownButton, s);
-                _skin.horizontalScrollbar = Scaled(stock.horizontalScrollbar, s);
-                _skin.horizontalScrollbarThumb = Scaled(stock.horizontalScrollbarThumb, s);
-                _skin.horizontalScrollbarLeftButton = Scaled(stock.horizontalScrollbarLeftButton, s);
-                _skin.horizontalScrollbarRightButton = Scaled(stock.horizontalScrollbarRightButton, s);
-                // The color picker's sliders.
-                _skin.horizontalSlider = Scaled(stock.horizontalSlider, s);
-                _skin.horizontalSliderThumb = Scaled(stock.horizontalSliderThumb, s);
-            }
-            catch (System.Exception e)
-            {
-                _skinFailed = true;
-                try { if (_skin != null) Object.Destroy(_skin); }
-                catch { }
-                _skin = null;
-                Plugin.Log.LogWarning("[Character] Could not size the scrollbars, keeping the stock ones: " + e.Message);
-            }
-        }
-
-        private static GUIStyle Scaled(GUIStyle stock, float s)
-        {
-            return new GUIStyle(stock)
-            {
-                name = stock.name,   // thumbs and arrow buttons are looked up as this name plus a suffix
-                fixedWidth = SailwindSkin.Px(stock.fixedWidth, s),
-                fixedHeight = SailwindSkin.Px(stock.fixedHeight, s),
-                margin = Scaled(stock.margin, s),
-                padding = Scaled(stock.padding, s),
-                overflow = Scaled(stock.overflow, s),
-            };
-        }
-
-        private static RectOffset Scaled(RectOffset o, float s)
-        {
-            return new RectOffset(SailwindSkin.Px(o.left, s), SailwindSkin.Px(o.right, s),
-                SailwindSkin.Px(o.top, s), SailwindSkin.Px(o.bottom, s));
         }
 
         /// <summary>Padding given in 1080p pixels, at the current scale.</summary>
@@ -706,8 +589,17 @@ namespace SailwindPlayerModel
         private static void DrawScreen()
         {
             if (!_stylesBuilt || Event.current.type == EventType.Layout) UpdateScale();
-            // Scrollbars at this scale. IMGUI puts the stock skin back before the next OnGUI call, whoever makes it.
-            if (_skin != null) GUI.skin = _skin;
+            // Another panel drawn since the last event may have left SailwindUi on a scale of its own. Take this
+            // screen's back, and if the styles have been built again since they were picked up, pick up the new ones.
+            if (_scaleFailed) SailwindUi.EnsureFixed();
+            else SailwindUi.Ensure(_s);
+            if (SailwindUi.Build != _kitBuild) BuildStyles(_s, !_scaleFailed);
+            // Scrollbars at this scale, and the skin that was set before put back afterwards.
+            using (SailwindUi.UseSkin()) DrawPanels();
+        }
+
+        private static void DrawPanels()
+        {
             RunOutfitAction();
             RunLayoutAction();
             if (Event.current.type == EventType.Repaint) _tipText = null;
@@ -796,7 +688,7 @@ namespace SailwindPlayerModel
             else CharacterPreviewStudio.SpinDegPerSec = 0f;
 
             GUILayout.BeginArea(new Rect(x, y, w, h), _panel);
-            GUILayout.Label("Character", _title);
+            SailwindUi.TitleBand("Character");
             GUILayout.Space(Px(8f));
 
             if (customizer == null)
@@ -815,14 +707,8 @@ namespace SailwindPlayerModel
                     GUILayout.Space(Px(6f));
                 }
                 // Tabs: the parts, or the colors. A switch changes every row, so it waits for the next Layout event.
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Parts", _tab == PartsTab ? _tabOn : _tabOff, GUILayout.Width(_tabW)) && _tab != PartsTab)
-                    _layoutAction = () => SetTab(PartsTab);
-                if (GUILayout.Button("Colors", _tab == ColorsTab ? _tabOn : _tabOff, GUILayout.Width(_tabW)) && _tab != ColorsTab)
-                    _layoutAction = () => SetTab(ColorsTab);
-                GUILayout.FlexibleSpace();
-                GUILayout.EndHorizontal();
-                Rule();
+                int tab = SailwindUi.TabStrip(_tab, TabNames, _tabW);
+                if (tab != _tab) _layoutAction = () => SetTab(tab);
 
                 if (_tab == PartsTab)
                 {
@@ -891,26 +777,10 @@ namespace SailwindPlayerModel
             DrawTooltip();
         }
 
-        /// <summary>
-        /// IMGUI scrolls a wheel notch by delta * 20 px whatever the row size, and the rows are _s times their 1080p
-        /// height, so hand the scroll view the wheel delta times _s: a notch then moves the same number of rows at any
-        /// scale. The raw delta goes back afterwards, used or not, so nothing later in this event sees the scaled one.
-        /// At scale 1 the event is not touched.
-        /// </summary>
+        /// <summary>Ends a scroll view with the wheel scaled to the rows (see SailwindUi.EndScrollView).</summary>
         private static void EndScrollScaled()
         {
-            var ev = Event.current;
-            bool wheel = ev != null && ev.type == EventType.ScrollWheel && _s != 1f;
-            Vector2 rawDelta = wheel ? ev.delta : Vector2.zero;
-            try
-            {
-                if (wheel) ev.delta = rawDelta * _s;
-                GUILayout.EndScrollView();
-            }
-            finally
-            {
-                if (wheel) ev.delta = rawDelta;
-            }
+            SailwindUi.EndScrollView();
         }
 
         // ---- outfits -------------------------------------------------------------------------------------
@@ -942,7 +812,7 @@ namespace SailwindPlayerModel
 
             var outfits = OutfitStore.Outfits;
             GUILayout.BeginArea(new Rect(left, y, w, h), _panel);
-            GUILayout.Label("Outfits", _title);
+            SailwindUi.TitleBand("Outfits");
             GUILayout.Space(Px(8f));
 
             // No sideways scrollbar: rows clip to the column.
@@ -1202,73 +1072,6 @@ namespace SailwindPlayerModel
 
         // ---- flat controls, tabs, steppers -------------------------------------------------------------------
 
-        /// <summary>
-        /// The flat control textures, for an ink edge as wide as the scale (1 px at 1080p): a square of fill with the
-        /// edge round it, nine-sliced by the styles (border = the edge), so any size of button keeps a thin edge.
-        /// </summary>
-        private static void FlatTextures(float s)
-        {
-            int edge = Mathf.Max(1, Mathf.RoundToInt(s));
-            if (edge == _flatEdge && _flatRest != null) return;
-            _flatEdge = edge;
-            foreach (var old in new[] { _flatRest, _flatHover, _flatPress, _flatOn, _flatField, _scrollThumb })
-                if (old != null) Object.Destroy(old);
-            Color ink = SailwindSkin.ParchmentDark;
-            _flatRest = FrameTexture(Color.Lerp(SailwindSkin.Parchment, SailwindSkin.ButtonPlate, 0.45f), ink, edge);
-            _flatHover = FrameTexture(SailwindSkin.ButtonPlate, ink, edge);
-            _flatPress = FrameTexture(Color.Lerp(SailwindSkin.Parchment, SailwindSkin.ParchmentDark, 0.28f), ink, edge);
-            _flatOn = FrameTexture(SailwindSkin.ParchmentDark, ink, edge);
-            _flatField = FrameTexture(Color.Lerp(SailwindSkin.Parchment, Color.white, 0.3f), ink, edge);
-            _scrollThumb = FrameTexture(Color.Lerp(SailwindSkin.Parchment, SailwindSkin.ParchmentDark, 0.45f), ink, edge);
-            if (_scrollTrack == null) _scrollTrack = SailwindSkin.SolidTexture(Color.Lerp(SailwindSkin.Parchment, SailwindSkin.ParchmentDark, 0.15f));
-        }
-
-        private static Texture2D FrameTexture(Color fill, Color edgeColor, int edge)
-        {
-            int size = edge * 2 + 2;
-            var px = new Color[size * size];
-            for (int y = 0; y < size; y++)
-                for (int x = 0; x < size; x++)
-                {
-                    bool rim = x < edge || y < edge || x >= size - edge || y >= size - edge;
-                    px[y * size + x] = rim ? edgeColor : fill;
-                }
-            var t = new Texture2D(size, size, TextureFormat.RGBA32, false)
-            {
-                filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.HideAndDontSave,
-            };
-            t.SetPixels(px);
-            t.Apply(false, true);
-            return t;
-        }
-
-        /// <summary>A button in the flat parchment look, every state of it, ink text throughout.</summary>
-        private static void Flat(GUIStyle st)
-        {
-            st.border = new RectOffset(_flatEdge, _flatEdge, _flatEdge, _flatEdge);
-            st.overflow = new RectOffset(0, 0, 0, 0);
-            st.normal.background = _flatRest;
-            st.hover.background = _flatHover;
-            st.active.background = _flatPress;
-            st.focused.background = _flatRest;
-            st.onNormal.background = _flatOn;
-            st.onHover.background = _flatOn;
-            st.onActive.background = _flatOn;
-            st.onFocused.background = _flatOn;
-            st.normal.textColor = st.hover.textColor = st.active.textColor = st.focused.textColor = SailwindSkin.InkColor;
-            st.onNormal.textColor = st.onHover.textColor = st.onActive.textColor = st.onFocused.textColor = SailwindSkin.Parchment;
-        }
-
-        /// <summary>Every state of a style with one background and text color.</summary>
-        private static void SetAll(GUIStyle st, Texture2D background, Color text)
-        {
-            foreach (var state in new[] { st.normal, st.hover, st.active, st.focused, st.onNormal, st.onHover, st.onActive, st.onFocused })
-            {
-                state.background = background;
-                state.textColor = text;
-            }
-        }
-
         private static void SetTab(int tab)
         {
             _tab = tab;
@@ -1276,18 +1079,9 @@ namespace SailwindPlayerModel
             CloseDrop();
         }
 
-        /// <summary>A faint rule across the panel, then <paramref name="after"/> UI pixels of space.</summary>
         private static void Rule(float after = 6f)
         {
-            var rule = GUILayoutUtility.GetRect(1f, Mathf.Max(1f, Px(1f)), GUILayout.ExpandWidth(true));
-            if (Event.current.type == EventType.Repaint)
-            {
-                var old = GUI.color;
-                GUI.color = SailwindSkin.InkFaint;
-                GUI.DrawTexture(rule, Texture2D.whiteTexture);
-                GUI.color = old;
-            }
-            GUILayout.Space(Px(after));
+            SailwindUi.Rule(after);
         }
 
         private static float StepperW() { return 2f * _arrowW + _valueW + 2f * _flatEdge; }
@@ -1371,9 +1165,7 @@ namespace SailwindPlayerModel
         /// <summary>A section header with a faint rule under it.</summary>
         private static void Section(string text, float above = 4f)
         {
-            GUILayout.Space(Px(above));
-            GUILayout.Label(text, _section);
-            Rule(4f);
+            SailwindUi.SectionHeading(text, above);
         }
 
         /// <summary>The Paint row: what the color rows under it edit, the whole body or one part, from a dropdown.</summary>

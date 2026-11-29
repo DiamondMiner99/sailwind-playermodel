@@ -130,6 +130,8 @@ namespace SailwindPlayerModel
                 FeedRest();
                 if (BodyTuning.SwimAnimation.Value && PlayerSwimming.swimming && !Downed.HoldsView)
                     _body.SetSwimming(!PlayerSwimming.swimmingOnSurface, _deckVelocity);
+                // Off the ground by the controller's own test, and not in the water, where it never stands on anything.
+                _body.SetAirborne(cc.enabled && !cc.isGrounded && !PlayerSwimming.swimming && !Downed.HoldsView, _deckVelocity.y);
                 bool visible = ForcedVisible || (BoatCamera.on && GameState.currentShipyard == null);
                 // Sitting in first person: your own body from the chest down, fading in below the shoulders. Not while
                 // something else has moved the view off the seat (a Three Sheets blackout fall), which would look back at it.

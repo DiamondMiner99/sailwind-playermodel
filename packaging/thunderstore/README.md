@@ -7,6 +7,10 @@ other mods can add buttons to.
 
 - Player model visible in third person. It walks, crouches and turns with your view. Not shown in first
   person, except from the chest down while you sit.
+- Swimming: a breaststroke when you swim, treading water when you stop, and leaning back when you swim
+  backward.
+- Jumping and falling: the legs tuck and the arms go out and flap, harder the longer the fall, and you dip at
+  the knees on landing, deeper the harder you land. Crewmates in Sailwind Co-op swim, jump and land the same way.
 - A third person camera that follows you, on land as well as aboard. V switches between first person and
   following you. The camera key (C) works as in the base game: aboard it switches between first person and
   the game's view of the whole ship, and from the follow view it goes to the ship view. With
@@ -110,7 +114,8 @@ Shipyard Expansion ladder.
 Options are in `BepInEx/config/com.diamondminer99.playermodel.cfg` or the F1 menu if you have the
 [BepInEx Configuration Manager](https://github.com/BepInEx/BepInEx.ConfigurationManager).
 
-- **Pose**: crouch depth, torso lean, foot height
+- **Pose**: crouch depth, torso lean, foot height, and on/off for swimming (Swimming) and for the jump and landing
+  poses (JumpAndLanding)
 - **Held Tool**: how held items are shown, elbow direction and how fast the arms move onto a grip
 - **Interactions**: on/off, how far the model steps in to reach a control, hand spacing on wheels and cranks,
   one hand or both on the wheel from a seat (SeatedWheelOneHand)

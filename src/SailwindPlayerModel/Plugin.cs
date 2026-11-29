@@ -23,7 +23,7 @@ namespace SailwindPlayerModel
         public const string PluginName = "Sailwind Player Model";
         // BepInEx 5 parses this as a strict System.Version. No SemVer suffixes, or the plugin silently fails
         // to load with no error.
-        public const string PluginVersion = "0.2.1";
+        public const string PluginVersion = "0.2.2";
 
         // Set here rather than in Awake: other mods can call the public API from their own Awake, which may run
         // before this one. A bare 'Logger' inside this class is the inherited instance property, hence the full name.
@@ -32,7 +32,7 @@ namespace SailwindPlayerModel
         // Sailwind Co-op carried its own copy of the body and the pause menu until this version. Running
         // that alongside this mod puts two sailors on the deck and two parchment scrolls on Escape, because
         // both would clone a panel and both would answer the key.
-        const string CoopGuid = "com.sailwindcoop.mod";
+        internal const string CoopGuid = "com.sailwindcoop.mod";
         static readonly Version CoopMinimum = new Version(0, 4, 0);
 
         private void Awake()
@@ -96,7 +96,7 @@ namespace SailwindPlayerModel
         /// BepInEx member surfaces at the call, inside Awake's try.
         /// </summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        static Version InstalledCoopVersion()
+        internal static Version InstalledCoopVersion()
         {
             // Null when [Caching] EnableAssemblyCache is off in BepInEx.cfg.
             var cache = TypeLoader.LoadAssemblyCache<PluginInfo>("chainloader");
@@ -140,6 +140,7 @@ namespace SailwindPlayerModel
             var retired = new[]
             {
                 new ConfigDefinition("1. Pose", "ShowOwnBody"),
+                new ConfigDefinition("1. Pose", "SwimAnimation"),
                 new ConfigDefinition("2. Held Tool", "HoldDistance"),
                 new ConfigDefinition("2. Held Tool", "HoldDrop"),
                 new ConfigDefinition("2. Held Tool", "HoldSide"),

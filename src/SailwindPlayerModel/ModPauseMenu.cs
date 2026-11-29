@@ -118,6 +118,8 @@ namespace SailwindPlayerModel
             /// <summary>Every renderer of the scroll, hidden ones too, so none of it is taken for a mod's content.</summary>
             public HashSet<Renderer> ScrollAll;
             public Paper Paper;
+            /// <summary>A button plate inside it, behind the rows, so the names sit on the same tan as the buttons.</summary>
+            public Paper Inner;
         }
 
         // ---- style ---------------------------------------------------------------------------------------
@@ -148,6 +150,7 @@ namespace SailwindPlayerModel
         const float PaperMarginX = 0.165f;   // 46 px each side of the plates
         const float PaperMarginY = 0.148f;   // 41 px above the first plate and below the last
         const float SheetMargin = 0.072f;    // 20 px round a mod sheet's rows (co-op's crew list)
+        const float InnerMargin = 0.029f;    // 8 px of plate round the rows, leaving 12 px of parchment as a border
         const float SheetGap = 0.057f;       // 16 px between the menu sheet and a mod sheet docked beside it
         const float StripHeight = 0.100f;    // 28 px
         const float StripShow = 0.036f;      // 10 px of strip beyond the sheet's top and bottom edges
@@ -923,6 +926,7 @@ namespace SailwindPlayerModel
                 if (sh.T == null)
                 {
                     if (sh.Paper != null && sh.Paper.Go != null) UnityEngine.Object.Destroy(sh.Paper.Go);
+                    if (sh.Inner != null && sh.Inner.Go != null) UnityEngine.Object.Destroy(sh.Inner.Go);
                     _sheets.RemoveAt(i);
                     continue;
                 }
@@ -947,6 +951,9 @@ namespace SailwindPlayerModel
                     }
                 }
                 UpdatePaper(ref sh.Paper, paper && shown, _rowScratch, SheetMargin, SheetMargin / _stretch, PaperEmission);
+                // In front of the parchment, behind the text.
+                UpdatePaper(ref sh.Inner, paper && shown, _rowScratch, InnerMargin, InnerMargin / _stretch, null,
+                    PaperBehind * 0.5f, "modpause_paper_inner");
             }
         }
 
@@ -1013,7 +1020,9 @@ namespace SailwindPlayerModel
         }
 
         /// <summary>Sizes and places a paper sheet behind the plates of these rows, in panel-local space.</summary>
-        static void UpdatePaper(ref Paper p, bool show, List<Transform> rows, float marginX, float marginY, Color tint)
+        /// <summary>A null tint keeps the button plate's own look.</summary>
+        static void UpdatePaper(ref Paper p, bool show, List<Transform> rows, float marginX, float marginY, Color? tint,
+            float behind = PaperBehind, string name = "modpause_paper")
         {
             Vector3 min, max;
             if (!show || rows.Count == 0 || !PlateBounds(rows, out min, out max))
@@ -1021,7 +1030,7 @@ namespace SailwindPlayerModel
                 if (p != null && p.Go != null && p.Go.activeSelf) p.Go.SetActive(false);
                 return;
             }
-            if (p == null || p.Go == null) p = MakePaper(tint, "modpause_paper");
+            if (p == null || p.Go == null) p = MakePaper(tint, name);
             if (p == null) return;
 
             float w = (max.x - min.x) + 2f * marginX;
@@ -1032,11 +1041,11 @@ namespace SailwindPlayerModel
             t.localPosition = new Vector3(
                 (min.x + max.x) * 0.5f - p.Center1.x * sx,
                 (min.y + max.y) * 0.5f - p.Center1.y * sy,
-                max.z + PaperBehind - p.Center1.z);
+                max.z + behind - p.Center1.z);
             if (!p.Go.activeSelf) p.Go.SetActive(true);
         }
 
-        static Paper MakePaper(Color tint, string name)
+        static Paper MakePaper(Color? tint, string name)
         {
             if (_buttonTemplate == null || _panel == null) return null;
             try
@@ -1053,11 +1062,11 @@ namespace SailwindPlayerModel
                 }
                 foreach (var mr in go.GetComponentsInChildren<MeshRenderer>(true))
                 {
-                    if (mr.GetComponent<TextMesh>() != null) continue;
+                    if (mr.GetComponent<TextMesh>() != null || tint == null) continue;
                     var m = mr.material;
                     if (m == null) continue;
                     if (m.HasProperty("_Color")) m.SetColor("_Color", Color.black);
-                    if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", tint);
+                    if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", tint.Value);
                 }
                 go.transform.localRotation = _buttonTemplate.localRotation;
                 go.transform.localScale = Vector3.one;

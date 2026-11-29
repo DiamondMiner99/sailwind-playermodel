@@ -3,7 +3,7 @@ using UnityEngine;
 namespace SailwindPlayerModel
 {
     /// <summary>
-    /// Drives the pause menu and the character screen each frame. Separate from the plugin's other work so a
+    /// Drives the pause menu, the character screen and the title screen notice each frame. Separate from the plugin's other work so a
     /// throw in one of them cannot stop the body animating, and vice versa.
     /// </summary>
     public class MenuDriver : MonoBehaviour
@@ -14,6 +14,7 @@ namespace SailwindPlayerModel
             {
                 ModPauseMenu.Tick();
                 CharacterScreen.Tick();
+                CoopClashNotice.Tick();
             }
             catch (System.Exception e) { Plugin.Log.LogError("[MenuDriver] update failed: " + e); }
         }
@@ -29,6 +30,8 @@ namespace SailwindPlayerModel
         {
             try { CharacterScreen.Draw(); }
             catch (System.Exception e) { Plugin.Log.LogError("[MenuDriver] draw failed: " + e); }
+            try { CoopClashNotice.Draw(); }
+            catch (System.Exception e) { Plugin.Log.LogError("[MenuDriver] notice failed: " + e); }
         }
     }
 }
