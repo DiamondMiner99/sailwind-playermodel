@@ -24,12 +24,14 @@ other mods can add buttons to.
   smoke in both views with bottles, mugs, food and the pipe. An item you tip to pour, such as a soup pot or
   a bucket, is left to first person, because these views judge the tip against the way you were looking when
   the view opened. While swimming in the follow view, Crouch dives and Jump brings you back up.
-- Both hands are posed on what you are using: the ship's wheel, winches, the anchor winch, the bilge pump,
-  sail pushers and mooring ropes. A Shipyard Expansion tiller is held at its end with one hand. A rope held with the
-  Hand Over Hand mod is held in both hands between the winch and your hand and hauled hand over hand, leaning back
-  harder on a heavy rope; crewmates in Sailwind Co-op see the rope run from the winch to your hands. Held items are
-  held by their handles and edges and follow what the game does with them: drinking, eating, smoking, reading,
-  sighting, sweeping, and turning an item with the scroll wheel.
+- Both hands are posed on what you are using: the ship's wheel, winches, the anchor winch, the bilge pump, sail pushers
+  and mooring ropes. A Shipyard Expansion tiller is held at its end with one hand. A rope held with the Hand Over Hand
+  mod is held in both hands within reach, the rope running through them, and hauled hand over hand as rope comes in
+  while you stand, the hands still while you walk with it, leaning back harder on a heavy rope. Coiling a rope with it,
+  one hand holds the coil and the other goes out along the rope and brings in each loop. Crewmates in Sailwind Co-op see
+  you hauling and coiling, the rope in your hands. Held items are held by their handles and edges and follow what the
+  game does with them: drinking, eating, smoking, reading, sighting, sweeping, and turning an item with the scroll
+  wheel.
 - While Held Tool Mode is ItemInHand (the default) and Interactions are enabled, a barrel you drink from goes
   back to being carried in both hands when you stop drinking, in first person too. It is handled the same as a
   barrel you have just picked up, so it cannot go into a crate or onto a shelf.

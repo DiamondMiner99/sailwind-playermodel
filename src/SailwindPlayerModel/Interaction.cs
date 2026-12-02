@@ -23,6 +23,9 @@ namespace SailwindPlayerModel
         /// <summary>A winch's rope hauled by hand (the Hand Over Hand mod): both hands on the rope between where it leaves
         /// the deck and the hand, hand over hand as it comes in. The target is the winch.</summary>
         Haul,
+        /// <summary>A winch's rope coiled by hand (the Hand Over Hand mod): one hand holds the coil, the other goes out
+        /// along the rope toward the winch and brings each loop back to it. The target is the winch.</summary>
+        Coil,
     }
 
     /// <summary>Live tuning for the control poses. Every value applies immediately from the F1 menu.</summary>

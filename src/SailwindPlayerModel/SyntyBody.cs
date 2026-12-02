@@ -161,6 +161,24 @@ namespace SailwindPlayerModel
         private float _haulThrough;
         private bool _haulRunning;
         private int _haulFrame = -10;
+        // The local player's hold posed this frame (DriveArms): where the hands were sent, and the frame, for
+        // TryGetHaulHands.
+        private bool _haulPosing;
+        private Vector3 _haulGoalR, _haulGoalL;
+        private int _haulPosedFrame = -10;
+        // A winch's rope coiled by hand (InteractionKind.Coil): the local body's coil handed in each frame (SetCoilHold), a
+        // crewmate's worked out from their winch, their look and the time they have coiled (_coilRemote); where the hands
+        // were sent and the frame they were posed, for TryGetCoilHands.
+        private readonly CoilGrip _coil = new CoilGrip();
+        private Vector3 _coilBelay, _coilHand;
+        private float _coilCoiled, _coilRemote;
+        // A crewmate's coil as Hand Over Hand last drew it (meters, below 0 when it did not), which stops at the rope's
+        // length: their hands go by it when there is one.
+        private float _coilDrawn = -1f;
+        private int _coilFrame = -10;
+        private bool _coilPosing;
+        private Vector3 _coilGoalR, _coilGoalL;
+        private int _coilPosedFrame = -10;
         // Leaning back against a hauled rope, in degrees, eased.
         private float _haulLean;
         private const float HaulLeanBase = 3f, HaulLeanLoad = 12f;
@@ -623,6 +641,10 @@ namespace SailwindPlayerModel
             _haul.Destroy();
             _haulLean = 0f;
             _haulFrame = -10;
+            _coil.Release();
+            _coilRemote = 0f;
+            _coilDrawn = -1f;
+            _coilFrame = -10;
             _fitWaitFrames = 0;
             _itemPoseValid = false;
             _itemBlend = 0f;
@@ -668,6 +690,53 @@ namespace SailwindPlayerModel
             _ixKind = kind;
             _ixTarget = target;
             _ixFrame = Time.frameCount;
+        }
+
+        /// <summary>
+        /// Where this body's two hands hold the local player's hauled rope this frame, as posed: <paramref name="toward"/>
+        /// the hand nearer the belay. While an arm is still rising onto the rope, where it is going there, so the rope
+        /// stays put and the hand comes to it. False unless the hold was posed this frame with both hands on the rope
+        /// (DriveArms), not taken over by a fall, getting up or swimming.
+        /// </summary>
+        internal bool TryGetHaulHands(out Vector3 toward, out Vector3 away)
+        {
+            toward = away = Vector3.zero;
+            if (_haulPosedFrame != Time.frameCount || !_armR.Ready || !_armL.Ready) return false;
+            Vector3 r = _armR.Weight >= 0.99f ? _armR.PalmPosition : _haulGoalR;
+            Vector3 l = _armL.Weight >= 0.99f ? _armL.PalmPosition : _haulGoalL;
+            if (float.IsNaN(r.x + r.y + r.z + l.x + l.y + l.z)) return false;
+            bool rightNearer = (r - _haulBelay).sqrMagnitude <= (l - _haulBelay).sqrMagnitude;
+            toward = rightNearer ? r : l;
+            away = rightNearer ? l : r;
+            return true;
+        }
+
+        /// <summary>
+        /// The rope the local player coils with Hand Over Hand, this frame: where it leaves the winch, where the coil is held
+        /// and the meters coiled so far. Call every frame along with SetInteraction(Coil, winch).
+        /// </summary>
+        internal void SetCoilHold(Vector3 belay, Vector3 hand, float coiled)
+        {
+            _coilBelay = belay;
+            _coilHand = hand;
+            _coilCoiled = coiled;
+            _coilFrame = Time.frameCount;
+        }
+
+        /// <summary>
+        /// Where this body holds the local player's coil this frame, as posed (holding), and the hand gathering the loops;
+        /// while an arm is still rising onto it, where it is going. False unless posed this frame with both hands on it.
+        /// </summary>
+        internal bool TryGetCoilHands(out Vector3 holding, out Vector3 gathering)
+        {
+            holding = gathering = Vector3.zero;
+            if (_coilPosedFrame != Time.frameCount || !_armR.Ready || !_armL.Ready) return false;
+            Vector3 r = _armR.Weight >= 0.99f ? _armR.PalmPosition : _coilGoalR;
+            Vector3 l = _armL.Weight >= 0.99f ? _armL.PalmPosition : _coilGoalL;
+            if (float.IsNaN(r.x + r.y + r.z + l.x + l.y + l.z)) return false;
+            holding = _coil.RightHolds ? r : l;
+            gathering = _coil.RightHolds ? l : r;
+            return true;
         }
 
         /// <summary>
@@ -2847,6 +2916,14 @@ namespace SailwindPlayerModel
             HandGrip gr = default(HandGrip), gl = default(HandGrip);
             bool carry = IsCarry(kind);
             if (kind != InteractionKind.Haul) _haul.Release();
+            _haulPosing = false;
+            if (kind != InteractionKind.Coil)
+            {
+                _coil.Release();
+                _coilRemote = 0f;
+                _coilDrawn = -1f;
+            }
+            _coilPosing = false;
             float haulLeanGoal = 0f;
 
             switch (kind)
@@ -2930,18 +3007,90 @@ namespace SailwindPlayerModel
                         if (!TryGetEye(out eye, out headUp)) eye = chest + Vector3.up * 0.3f;
                         Vector3 view = _root.rotation * Quaternion.Euler(-_lookPitch, 0f, 0f) * Vector3.forward;
                         hand = eye + view * HaulGrip.RemoteHandReach;
-                        through = _haul.RemoteThrough(rope);
+                        through = _haul.RemoteThrough(rope, _root.position, dt);
                         running = false;
                     }
-                    _haul.Update(belay, hand, through, running, bodyRight, dt);
+                    Vector3 sR = _bShoulderR != null ? _bShoulderR.position : chest + bodyRight * _shoulderHalf;
+                    Vector3 sL = _bShoulderL != null ? _bShoulderL.position : chest - bodyRight * _shoulderHalf;
+                    float haulReachR = _armR.Ready ? _armR.Length + _armR.PalmReach : 0.58f;
+                    float haulReachL = _armL.Ready ? _armL.Length + _armL.PalmReach : 0.58f;
+                    _haul.Update(belay, hand, through, running, bodyRight, bodyFwd, sR, sL, haulReachR, haulReachL, dt);
                     gr = new HandGrip { On = true, Palm = _haul.PalmR, Normal = -bodyRight, Finger = bodyFwd, Axis = _haul.Axis };
                     gl = new HandGrip { On = true, Palm = _haul.PalmL, Normal = bodyRight, Finger = bodyFwd, Axis = _haul.Axis };
-                    // Hand Over Hand draws the local player's own rope to the hand.
-                    if (local) _haul.HideRope();
-                    else _haul.DrawRope(rope, belay, _root);
+                    // Hand Over Hand draws the local player's own rope, through the hands (TryGetHaulHands).
+                    if (local)
+                    {
+                        _haul.HideRope();
+                        _haulPosing = true;
+                        _haulGoalR = gr.Palm;
+                        _haulGoalL = gl.Palm;
+                    }
+                    else
+                    {
+                        // A crewmate's rope: Hand Over Hand draws it as they hold it, lying where it lay and up into these
+                        // hands, when it can (its tails shown here); otherwise a rope from the belay to the front hand.
+                        bool rightNearer = (gr.Palm - belay).sqrMagnitude <= (gl.Palm - belay).sqrMagnitude;
+                        Vector3 feet = _root.TransformPoint(new Vector3(0f, FittedFeetLocalY, 0f));
+                        if (HandOverHandBridge.ShowCrewHold(winch, this, hand, rightNearer ? gr.Palm : gl.Palm,
+                                rightNearer ? gl.Palm : gr.Palm, feet))
+                            _haul.HideRope();
+                        else _haul.DrawRope(rope, belay, _root);
+                    }
                     float resistance = rope != null ? rope.currentResistance : 0f;
                     if (float.IsNaN(resistance) || resistance < 0f) resistance = 0f;
                     haulLeanGoal = HaulLeanBase + HaulLeanLoad * Mathf.Clamp01(resistance / 40f);
+                    break;
+                }
+
+                case InteractionKind.Coil:
+                {
+                    var winch = _ixTarget != null ? _ixTarget.GetComponent<GPButtonRopeWinch>() : null;
+                    RopeController rope = winch != null ? winch.rope : null;
+                    bool local = Time.frameCount - _coilFrame <= 1;
+                    if (!local && rope == null) break;
+                    Vector3 belay, hand;
+                    float coiled;
+                    if (local)
+                    {
+                        belay = _coilBelay;
+                        hand = _coilHand;
+                        coiled = _coilCoiled;
+                    }
+                    else
+                    {
+                        // A crewmate: the coil in front of the eyes, where Hand Over Hand puts it, coming in at its pace.
+                        belay = rope.transform.position;
+                        Vector3 eye, headUp;
+                        if (!TryGetEye(out eye, out headUp)) eye = chest + Vector3.up * 0.3f;
+                        Vector3 view = _root.rotation * Quaternion.Euler(-_lookPitch, 0f, 0f) * Vector3.forward;
+                        hand = eye + view * HaulGrip.RemoteHandReach;
+                        _coilRemote += CoilGrip.RemoteMetersPerSecond * Mathf.Max(0f, dt);
+                        // Hand Over Hand's count when it draws the coil, so the hands stop once all the rope is in.
+                        coiled = _coilDrawn >= 0f ? _coilDrawn : _coilRemote;
+                    }
+                    Vector3 sR = _bShoulderR != null ? _bShoulderR.position : chest + bodyRight * _shoulderHalf;
+                    Vector3 sL = _bShoulderL != null ? _bShoulderL.position : chest - bodyRight * _shoulderHalf;
+                    float coilReachR = _armR.Ready ? _armR.Length + _armR.PalmReach : 0.58f;
+                    float coilReachL = _armL.Ready ? _armL.Length + _armL.PalmReach : 0.58f;
+                    _coil.Update(belay, hand, coiled, bodyRight, bodyFwd, sR, sL, coilReachR, coilReachL, dt);
+                    var holdR = new HandGrip { On = true, Palm = _coil.PalmHold, Normal = -bodyRight, Finger = bodyFwd, Axis = bodyRight };
+                    var holdL = new HandGrip { On = true, Palm = _coil.PalmHold, Normal = bodyRight, Finger = bodyFwd, Axis = bodyRight };
+                    var gatherR = new HandGrip { On = true, Palm = _coil.PalmGather, Normal = -bodyRight, Finger = bodyFwd, Axis = _coil.Along };
+                    var gatherL = new HandGrip { On = true, Palm = _coil.PalmGather, Normal = bodyRight, Finger = bodyFwd, Axis = _coil.Along };
+                    gr = _coil.RightHolds ? holdR : gatherR;
+                    gl = _coil.RightHolds ? gatherL : holdL;
+                    if (local)
+                    {
+                        // Hand Over Hand draws the local player's coil in the holding hand (TryGetCoilHands).
+                        _coilPosing = true;
+                        _coilGoalR = gr.Palm;
+                        _coilGoalL = gl.Palm;
+                    }
+                    else
+                    {
+                        Vector3 feet = _root.TransformPoint(new Vector3(0f, FittedFeetLocalY, 0f));
+                        _coilDrawn = HandOverHandBridge.ShowCrewCoil(winch, this, _coil.PalmHold, bodyRight, feet);
+                    }
                     break;
                 }
 
@@ -3053,6 +3202,13 @@ namespace SailwindPlayerModel
                 _armL.SolveGrip(_lastGripL.Palm, _lastGripL.Finger, _lastGripL.Normal, _lastGripL.Axis,
                     poleL, gl.On ? 1f : 0f, blendSpeed, dt, wrist);
             }
+            // Only while both hands still go where the haul sent them: a fall, getting up or swimming takes them over.
+            if (_haulPosing && armR && armL && _armR.Ready && _armL.Ready && gr.On && gl.On
+                && (gr.Palm - _haulGoalR).sqrMagnitude < 1e-8f && (gl.Palm - _haulGoalL).sqrMagnitude < 1e-8f)
+                _haulPosedFrame = Time.frameCount;
+            if (_coilPosing && armR && armL && _armR.Ready && _armL.Ready && gr.On && gl.On
+                && (gr.Palm - _coilGoalR).sqrMagnitude < 1e-8f && (gl.Palm - _coilGoalL).sqrMagnitude < 1e-8f)
+                _coilPosedFrame = Time.frameCount;
 
             // A crewmate's item is written here; the local body draws its own at render time instead.
             if (carry && _itemPoseValid && _itemPose.Repose && !HeldItemRenderOnly && _heldItem != null && PlacesHeldItemInHand)

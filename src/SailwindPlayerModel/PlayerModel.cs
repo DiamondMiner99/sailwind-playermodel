@@ -91,10 +91,53 @@ namespace SailwindPlayerModel
         public static bool FollowCameraActive { get { return PlayerOrbitCamera.Following; } }
 
         /// <summary>
+        /// Where the local player's two hands hold a coil made with the Hand Over Hand mod this frame, as the body is posed,
+        /// while the body is shown with its arms: <paramref name="holding"/>, the hand the coil hangs from;
+        /// <paramref name="gathering"/>, the one bringing in the loops. Hand Over Hand draws the coil in the holding hand.
+        /// False otherwise (read it after LateUpdate, for example in Application.onBeforeRender).
+        /// </summary>
+        public static bool TryGetCoilHands(out Vector3 holding, out Vector3 gathering)
+        {
+            holding = gathering = Vector3.zero;
+            try
+            {
+                var local = LocalBody.Instance;
+                return local != null && local.TryGetCoilHands(out holding, out gathering);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Where the local player's two hands hold a rope hauled with the Hand Over Hand mod this frame, as the body is
+        /// posed, while the body is shown with its arms (the follow view, seated in first person, or made visible with
+        /// ForceVisible): <paramref name="toward"/> is the hand nearer the rope's winch, <paramref name="away"/> the
+        /// other. Hand Over Hand draws the rope through them. False otherwise: standing in first person, with no rope
+        /// hauled, with the hands taken over (a fall, getting up), or before the arms are posed this frame (read it
+        /// after LateUpdate, for example in Application.onBeforeRender).
+        /// </summary>
+        public static bool TryGetHaulHands(out Vector3 toward, out Vector3 away)
+        {
+            toward = away = Vector3.zero;
+            try
+            {
+                var local = LocalBody.Instance;
+                return local != null && local.TryGetHaulHands(out toward, out away);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// The control the local player is operating right now: the ship's wheel (<see cref="InteractionKind.Helm"/>),
         /// a rope winch or bilge pump (<see cref="InteractionKind.Crank"/>), a sail pusher
         /// (<see cref="InteractionKind.Push"/>), or a winch whose rope is held with the Hand Over Hand mod
-        /// (<see cref="InteractionKind.Haul"/>, control = the winch). None otherwise, with <paramref name="control"/> null. Read from
+        /// (<see cref="InteractionKind.Haul"/>, control = the winch), or a winch whose rope is being coiled with it
+        /// (<see cref="InteractionKind.Coil"/>). None otherwise, with <paramref name="control"/> null. Read from
         /// the game's own pointer, so it works in first person as well as in the orbit camera.
         ///
         /// Co-op sends this to the crew. Carried items and mooring ropes are not reported here because they
@@ -107,7 +150,8 @@ namespace SailwindPlayerModel
             Transform target;
             PickupableItem held;
             var kind = LocalInteraction.Sample(out target, out held);
-            if (kind != InteractionKind.Helm && kind != InteractionKind.Crank && kind != InteractionKind.Push && kind != InteractionKind.Haul)
+            if (kind != InteractionKind.Helm && kind != InteractionKind.Crank && kind != InteractionKind.Push && kind != InteractionKind.Haul
+                && kind != InteractionKind.Coil)
                 return InteractionKind.None;
             control = target;
             return kind;

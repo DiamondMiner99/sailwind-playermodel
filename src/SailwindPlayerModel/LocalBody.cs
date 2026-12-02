@@ -151,6 +151,7 @@ namespace SailwindPlayerModel
                 if (chest) _body.SetChestFade(BodyShaders.SeatedFade, SeatingTuning.BodyFadeBelowShoulders.Value, SeatingTuning.BodyFadeAboveHips.Value);
                 else _body.EndChestFade();
                 SetVisible(visible || chest, visible);
+                if (visible || chest) _shownFrame = Time.frameCount;
                 _scorchFromView = !visible && (Seating.Smoke01 > 0f || Seating.Fire01 > 0f || Seating.Steam01 > 0f);
 
                 if (_tagObject != null)
@@ -297,6 +298,11 @@ namespace SailwindPlayerModel
                     _body.SetInteraction(kind, target);
                     if (HandOverHandBridge.TryGetHold(out _, out Vector3 belay, out Vector3 hand, out float through, out bool running))
                         _body.SetHaulHold(belay, hand, through, running);
+                    break;
+                case InteractionKind.Coil:
+                    _body.SetInteraction(kind, target);
+                    if (HandOverHandBridge.TryGetCoil(out _, out Vector3 coilBelay, out Vector3 coilHand, out float coiled))
+                        _body.SetCoilHold(coilBelay, coilHand, coiled);
                     break;
                 default:
                     _body.SetInteraction(kind, target);
@@ -812,6 +818,23 @@ namespace SailwindPlayerModel
             _tag = null;
             _havePrev = false;
             _tagPlaced = false;
+        }
+
+        // The frame the body was last shown with its arms (the follow view, or seated in first person), for TryGetHaulHands.
+        private int _shownFrame = -10;
+
+        /// <summary>Where the hands hold a coil made with Hand Over Hand, while the body is shown this frame.</summary>
+        internal bool TryGetCoilHands(out Vector3 holding, out Vector3 gathering)
+        {
+            holding = gathering = Vector3.zero;
+            return _body != null && _shownFrame == Time.frameCount && _body.TryGetCoilHands(out holding, out gathering);
+        }
+
+        /// <summary>Where the hands hold a rope hauled with Hand Over Hand, while the body is shown this frame.</summary>
+        internal bool TryGetHaulHands(out Vector3 toward, out Vector3 away)
+        {
+            toward = away = Vector3.zero;
+            return _body != null && _shownFrame == Time.frameCount && _body.TryGetHaulHands(out toward, out away);
         }
 
         private void SetVisible(bool on, bool tag)

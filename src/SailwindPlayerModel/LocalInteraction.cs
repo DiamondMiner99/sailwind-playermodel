@@ -94,14 +94,23 @@ namespace SailwindPlayerModel
             // the winch itself knows it is no longer clicked.
             if (op is GPButtonRopeWinch opWinch && !opWinch.IsCliked() && !opWinch.IsStickyClicked()) op = null;
 
+            // A rope held with Hand Over Hand is hauled whatever the pointer has clicked: it is taken by its tail, not by
+            // clicking its winch, so the winch is not the pointer's clicked button.
+            if (HandOverHandBridge.TryGetHold(out var hauled, out _, out _, out _, out _) && hauled != null && hauled.isActiveAndEnabled)
+            {
+                target = hauled.transform;
+                return InteractionKind.Haul;
+            }
+            // A rope coiled with Hand Over Hand (right click with empty hands): the winch whose rope it is.
+            if (HandOverHandBridge.TryGetCoil(out var coiling, out _, out _, out _) && coiling != null && coiling.isActiveAndEnabled)
+            {
+                target = coiling.transform;
+                return InteractionKind.Coil;
+            }
+
             if (op != null && op.isActiveAndEnabled)
             {
                 if (op is GPButtonSteeringWheel) { target = op.transform; return InteractionKind.Helm; }
-                if (op is GPButtonRopeWinch && HandOverHandBridge.TryGetHold(out var hauled, out _, out _, out _, out _) && ReferenceEquals(hauled, op))
-                {
-                    target = op.transform;
-                    return InteractionKind.Haul;
-                }
                 if (op is GPButtonRopeWinch || op is BilgePump) { target = op.transform; return InteractionKind.Crank; }
                 if (op is GPButtonSailPusher) { target = op.transform; return InteractionKind.Push; }
             }
