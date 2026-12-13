@@ -59,13 +59,16 @@ namespace SailwindPlayerModel
             public readonly Action<CharacterCustomizer, int> PairSet;
             /// <summary>0 is "match the torso" instead of "wear nothing": for limbs, where nothing would leave a stump.</summary>
             public readonly bool MatchesTorso;
+            /// <summary>0 is "wear nothing", but vanilla draws the part unguarded, so it cannot be given -1: the index is
+            /// left as it is and the part is hidden after the model is built (HideBeard).</summary>
+            public readonly bool NoneHides;
             public Slot(string key, string label, Func<CharacterCustomizer, int> get,
                 Action<CharacterCustomizer, int> set, Func<CharacterCustomizer, List<GameObject>> list,
                 bool allowsNone, Func<CharacterCustomizer, List<GameObject>> pairList = null,
-                Action<CharacterCustomizer, int> pairSet = null, bool matchesTorso = false)
+                Action<CharacterCustomizer, int> pairSet = null, bool matchesTorso = false, bool noneHides = false)
             {
                 Key = key; Label = label; Get = get; Set = set; List = list; AllowsNone = allowsNone;
-                PairList = pairList; PairSet = pairSet; MatchesTorso = matchesTorso;
+                PairList = pairList; PairSet = pairSet; MatchesTorso = matchesTorso; NoneHides = noneHides;
             }
         }
 
@@ -98,7 +101,8 @@ namespace SailwindPlayerModel
             new Slot("facialhair", "Facial hair",
                 c => c.maleFacialHair,
                 (c, v) => c.maleFacialHair = v,
-                c => c.male != null ? c.male.facialHair : null, allowsNone: false),   // male-only in the vanilla rig
+                c => c.male != null ? c.male.facialHair : null, allowsNone: true,    // male-only in the vanilla rig
+                noneHides: true),   // clean shaven: no beard in the list is, so None hides the one vanilla puts on
             // Hats live in headCoverings_Base_Hair, NOT all_Head_Attachment. The latter holds two raw
             // import folders ("Hair", "Helmet") with no meshes of their own - every shopkeeper in the game
             // ships with it set to -1, and pointing the UI at it produced a thicket of eleven overlapping
@@ -130,7 +134,7 @@ namespace SailwindPlayerModel
                 c => c.allGenderHeadCoverings_No_Hair,
                 (c, v) => c.allGenderHeadCoverings_No_Hair = v,
                 c => c.allGender != null ? c.allGender.headCoverings_No_Hair : null, allowsNone: true),
-            // Coverings made to be worn without facial hair; the beard is hidden under one (FaceCoverHidesBeard).
+            // Coverings made to be worn without facial hair; the beard is hidden under one (HideBeard).
             new Slot("face", "Face cover",
                 c => c.allGenderHeadCoverings_No_FacialHair,
                 (c, v) => c.allGenderHeadCoverings_No_FacialHair = v,
@@ -943,6 +947,7 @@ namespace SailwindPlayerModel
                 Slots[0].Set(c, wantFemale ? 2 : 1);
 
                 bool rightHand = false, leftHand = false;   // gloves written here rather than matched to the torso
+                bool shaven = false;                        // facial hair None: the beard is hidden after the build
                 for (int i = 1; i < Slots.Length; i++)
                 {
                     int count = VariantCount(c, i);
@@ -952,8 +957,9 @@ namespace SailwindPlayerModel
                     // source value alone is strictly safer than writing one that aborts the model.
                     if (count <= 0)
                     {
-                        // A limb row has no "nothing"; the torso match in PinUnexposedGroups covers it.
-                        if (Slots[i].AllowsNone && !Slots[i].MatchesTorso)
+                        // A limb row has no "nothing"; the torso match in PinUnexposedGroups covers it. A row whose
+                        // None hides the part is indexed unguarded too.
+                        if (Slots[i].AllowsNone && !Slots[i].MatchesTorso && !Slots[i].NoneHides)
                         {
                             Slots[i].Set(c, -1);
                             if (Slots[i].PairSet != null) Slots[i].PairSet(c, -1);
@@ -968,6 +974,7 @@ namespace SailwindPlayerModel
                     // prevent. Wrapping keeps the variation and is equally safe.
                     int v = NormalizeValue(i, count, this[i]);
                     if (Slots[i].MatchesTorso && v == 0) continue;   // PinUnexposedGroups matches it to the torso
+                    if (Slots[i].NoneHides && v == 0) { shaven = true; continue; }   // index kept, part hidden
                     int main = ToVanillaIndex(c, i, v);
                     // A limb is never given -1: that side is left to the torso match instead.
                     if (main >= 0 || !Slots[i].MatchesTorso) Slots[i].Set(c, main);
@@ -989,9 +996,10 @@ namespace SailwindPlayerModel
                     c.allGenderAll_Hair = -1;
                     c.allGenderHeadCoverings_Base_Hair = -1;
                 }
-                // A face cover is made to be worn without facial hair. Vanilla draws the beard unguarded, so it
-                // cannot be switched off by index; FaceCoverHidesBeard hides it after the model is built.
-                SetHidesBeard(c, !c.isFemale && c.allGenderHeadCoverings_No_FacialHair >= 0);
+                // A face cover is made to be worn without facial hair, and facial hair None is clean shaven. Vanilla
+                // draws the beard unguarded, so it cannot be switched off by index; HideBeard hides it after the
+                // model is built.
+                SetHidesBeard(c, !c.isFemale && (shaven || c.allGenderHeadCoverings_No_FacialHair >= 0));
 
                 // Pin every group we do NOT expose to "nothing". Without this they keep whatever the local
                 // machine's cloned shopkeeper happened to be wearing - so the same appearance string would
@@ -1284,9 +1292,9 @@ namespace SailwindPlayerModel
             }
         }
 
-        // ---- face covers ---------------------------------------------------------------------------------
-        // Bodies this mod dressed with a face cover, by customizer instance id. Only ours: the port's NPCs share the
-        // class and are never touched.
+        // ---- hidden beard -------------------------------------------------------------------------------
+        // Bodies this mod dressed with a face cover or with no facial hair, by customizer instance id. Only ours: the
+        // port's NPCs share the class and are never touched.
         private static readonly HashSet<int> _hidesBeard = new HashSet<int>();
 
         private static void SetHidesBeard(CharacterCustomizer c, bool hide)
@@ -1310,11 +1318,11 @@ namespace SailwindPlayerModel
 
         /// <summary>
         /// Postfix on CharacterCustomizer.UpdateModel (private, so registered through GuardedPatches): on a body this
-        /// mod dressed with a face cover, the beard UpdateModel just switched on goes off again. ClearItems switches it
-        /// off on the next build anyway, so leaving it in the customizer's own list is harmless. A skipped patch only
-        /// lets the beard show through the cover.
+        /// mod dressed with a face cover or with no facial hair, the beard UpdateModel just switched on goes off again.
+        /// ClearItems switches it off on the next build anyway, so leaving it in the customizer's own list is harmless.
+        /// A skipped patch only lets the beard show.
         /// </summary>
-        internal static class FaceCoverHidesBeard
+        internal static class HideBeard
         {
             internal static void Postfix(CharacterCustomizer __instance)
             {
@@ -1327,7 +1335,7 @@ namespace SailwindPlayerModel
                 }
                 catch (Exception e)
                 {
-                    Plugin.Log.LogWarning("[Appearance] Could not hide the beard under the face cover: " + e.Message);
+                    Plugin.Log.LogWarning("[Appearance] Could not hide the beard: " + e.Message);
                 }
             }
         }

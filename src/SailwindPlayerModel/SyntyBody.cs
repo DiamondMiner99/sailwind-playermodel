@@ -256,8 +256,10 @@ namespace SailwindPlayerModel
         private const float SwimBackLeanDeg = 20f;
         // The most the head and neck together turn from where the face points to look around while lying flat.
         private const float SwimLookMaxDeg = 15f;
-        // The share of that turn the neck takes; the head takes the rest.
-        private const float SwimNeckShare = 0.4f;
+        // The share of a head turn the neck takes, swimming or following the look; the head takes the rest.
+        private const float NeckShare = 0.4f;
+        // The most the torso leans on the hips for the part of the look past the head's reach.
+        private const float TorsoLookMaxDeg = 45f;
         private Transform _bNeck;
         private Quaternion _qNeck = Quaternion.identity;
         // The real sea under a swimmer. The game floats a swimmer on a height that trails the waves, so in a steep
@@ -1275,8 +1277,8 @@ namespace SailwindPlayerModel
             float CrouchTorsoLean = BodyTuning.CrouchTorsoLeanDeg.Value;
             float CrouchArmBend   = BodyTuning.CrouchArmBendDeg.Value;
             float CrouchStrideCut = BodyTuning.CrouchStrideCut.Value;
-            float LookPitchScale  = BodyTuning.LookPitchScale.Value;
-            float LookPitchMaxDeg = BodyTuning.LookPitchMaxDeg.Value;
+            float HeadLookMax     = BodyTuning.HeadLookMaxDeg.Value;
+            float TorsoLookShare  = BodyTuning.TorsoLookShare.Value;
 
             // Ease the inputs. Frame-rate independent, and the same rate for crouch and look so a player who
             // crouches while looking down does not see the two halves of the fold arrive separately.
@@ -1402,17 +1404,24 @@ namespace SailwindPlayerModel
                 if (armR && _bShoulderR != null) _bShoulderR.Rotate(Vector3.up, shoulderTuck, Space.Self);
             }
 
-            // LOOK-LEAN. The crouch fold is +CrouchTorsoLean about the body's own right = a FORWARD fold, and
+            // LOOK. The crouch fold is +CrouchTorsoLean about the body's own right = a FORWARD fold, and
             // MouseLook.rotationY is positive when looking UP, so NEGATE the pitch to make looking DOWN fold
-            // FORWARD (and looking UP lean BACK). LookPitchScale set NEGATIVE flips the whole direction live.
-            // Clamped so the torso never over-bends.
-            float lookLean = Mathf.Clamp(-_lookPitch * LookPitchScale, -LookPitchMaxDeg, LookPitchMaxDeg);
-            // The look part fades as the body faces away from the view, so looking sideways does not fold the torso.
+            // FORWARD (and looking UP lean BACK). The neck and head take the look up to HeadLookMax, and the torso
+            // leans by a share of what is past it, so a glance at the deck is a nod and not a bow from the hips.
+            float lookAll = -_lookPitch;
+            float lookLean = Mathf.Clamp((lookAll - Mathf.Clamp(lookAll, -HeadLookMax, HeadLookMax)) * TorsoLookShare,
+                                         -TorsoLookMaxDeg, TorsoLookMaxDeg);
+            // The look fades as the body faces away from the view, so looking sideways neither folds the torso nor
+            // nods the head.
             Vector3 bodyFlat = _instance.transform.forward, viewFlat = _root.forward;
             bodyFlat.y = 0f;
             viewFlat.y = 0f;
             if (bodyFlat.sqrMagnitude > 1e-4f && viewFlat.sqrMagnitude > 1e-4f)
-                lookLean *= Mathf.Clamp01(Vector3.Dot(bodyFlat.normalized, viewFlat.normalized));
+            {
+                float facing = Mathf.Clamp01(Vector3.Dot(bodyFlat.normalized, viewFlat.normalized));
+                lookLean *= facing;
+                lookAll *= facing;
+            }
 
             // Spine world-pitch EVERY frame, standing included: the crouch FORWARD fold (0 when standing) plus
             // the look-lean, composed into ONE world-space rotate about the body's own right AFTER the breathe
@@ -1431,6 +1440,12 @@ namespace SailwindPlayerModel
             spinePitch -= _haulLean * (1f - Mathf.Max(_lie01, down)) * (1f - _seat01);
             if (spine && _bSpine != null && Mathf.Abs(spinePitch) > 0.001f)
                 _bSpine.Rotate(_instance.transform.right, spinePitch, Space.World);
+            // Then the head, about the same axis: it aims where the player looks, measured from the chest the torso
+            // just leaned, within the neck's reach. So a crouched, slouched or rope-leaning body still looks ahead
+            // when the player does. Lying and swimming leave it out like the torso's (swimming turns the head in
+            // LookHead).
+            float headPitch = Mathf.Clamp(lookAll - spinePitch, -HeadLookMax, HeadLookMax) * (1f - Mathf.Max(_lie01, down));
+            if (spine && Mathf.Abs(headPitch) > 0.001f) TipHead(_instance.transform.right, headPitch);
 
             // Crouch body drop: lower the whole body so the hips, torso and head come down, relative to the
             // planted base. MUST run BEFORE the leg IK so the IK reads the DROPPED hip joints. At crouch 0 this
@@ -2200,10 +2215,26 @@ namespace SailwindPlayerModel
             if (_bNeck != null)
             {
                 Quaternion all = Quaternion.FromToRotation(face, goal);
-                _bNeck.rotation = Quaternion.Slerp(Quaternion.identity, all, SwimNeckShare) * _bNeck.rotation;
+                _bNeck.rotation = Quaternion.Slerp(Quaternion.identity, all, NeckShare) * _bNeck.rotation;
                 face = (_bHead.rotation * _headFwdLocal).normalized;
             }
             _bHead.rotation = Quaternion.FromToRotation(face, goal) * _bHead.rotation;
+        }
+
+        /// <summary>
+        /// Tip the head <paramref name="deg"/> about a world <paramref name="axis"/>, the neck taking its share and the
+        /// head the rest, for the vertical look. Both are put back to rest at the start of every frame
+        /// (ResetRagdollBones), so this only adds to this frame's pose.
+        /// </summary>
+        private void TipHead(Vector3 axis, float deg)
+        {
+            if (_bHead == null) return;
+            if (_bNeck != null)
+            {
+                _bNeck.Rotate(axis, deg * NeckShare, Space.World);
+                deg *= 1f - NeckShare;
+            }
+            _bHead.Rotate(axis, deg, Space.World);
         }
 
         // ---- knocked down --------------------------------------------------------------------------------

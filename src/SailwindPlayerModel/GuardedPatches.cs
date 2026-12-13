@@ -22,7 +22,7 @@ namespace SailwindPlayerModel
             Try(harmony, typeof(StartMenu), "FadeStartMenu", new[] { typeof(int) },
                 typeof(PauseMenuPatches.InGameTitleFadePatch), "Prefix", null);
             Try(harmony, typeof(PsychoticLab.CharacterCustomizer), "UpdateModel", Type.EmptyTypes,
-                typeof(PlayerAppearance.FaceCoverHidesBeard), null, "Postfix");
+                typeof(PlayerAppearance.HideBeard), null, "Postfix");
             Try(harmony, typeof(PlayerHeadSmoothing), "LateUpdate", Type.EmptyTypes,
                 typeof(HeadSmoothingOnAxis), null, "Postfix");
             foreach (string read in new[] { "GetKey", "GetKeyDown", "GetKeyUp" })
