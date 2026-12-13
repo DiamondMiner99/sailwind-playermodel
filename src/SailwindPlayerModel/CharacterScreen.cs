@@ -204,6 +204,9 @@ namespace SailwindPlayerModel
                 // assignment would share the array with Plugin's stored appearance and every registry
                 // entry - editing here would mutate them in place behind their backs.
                 _working = PlayerAppearance.Deserialize(PlayerModel.LocalAppearance.Serialize());
+                // The look style is a setting, not part of the look: kept out so saved outfits never hold it and
+                // still match the look worn.
+                _working.LeanWithLook = false;
                 FitWorking();
                 _dirty = false;
                 _scroll = Vector2.zero;
@@ -274,7 +277,10 @@ namespace SailwindPlayerModel
             for (int i = 1; i < PlayerAppearance.SlotCount; i++)
             {
                 int n = PlayerAppearance.VariantCount(c, i);
-                if (n > 0) _working[i] = PlayerAppearance.NormalizeValue(i, n, _working[i]);
+                if (n <= 0) continue;
+                _working[i] = _working.Normalized(i, n);
+                // Folded, an older look's facial hair reads the same with None on offer (see FacialHairWithNone).
+                if (PlayerAppearance.Slots[i].NoneHides) _working.FacialHairWithNone = true;
             }
             _normalized = true;
         }
@@ -908,6 +914,8 @@ namespace SailwindPlayerModel
             {
                 var look = PlayerAppearance.Deserialize(outfits[i].Look);
                 look[0] = (byte)(look[0] == 2 ? 2 : 1);
+                // An outfit saved before facial hair had None reads the same once folded; compare like with like.
+                look.FacialHairWithNone = _working.FacialHairWithNone;
                 FitColors(ref look);
                 if (look.Serialize() == worn) return i;
             }
@@ -2185,6 +2193,7 @@ namespace SailwindPlayerModel
                 // actually allow it can come out empty - a randomized character is never headless.
                 int lo = i >= PlayerAppearance.CoreSlotCount ? 1 : 0;
                 _working[i] = PlayerAppearance.NormalizeValue(i, n, Random.Range(lo, n + 1));
+                if (PlayerAppearance.Slots[i].NoneHides) _working.FacialHairWithNone = true;
             }
             for (int i = 0; i < PlayerAppearance.ColorSlotCount; i++)
                 _working.SetColor(i, (byte)Random.Range(1, PlayerAppearance.ColorSlots[i].Palette.Length + 1));
@@ -2297,6 +2306,7 @@ namespace SailwindPlayerModel
         private static void Step(int slot, int dir, int count)
         {
             _working[slot] = PlayerAppearance.NormalizeValue(slot, count, _working[slot] + dir);
+            if (PlayerAppearance.Slots[slot].NoneHides) _working.FacialHairWithNone = true;
             _dirty = true;
             Preview();
             // Gender decides which part lists the rig counts against, and the male and female lists can

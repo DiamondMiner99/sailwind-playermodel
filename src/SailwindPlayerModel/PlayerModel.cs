@@ -293,10 +293,12 @@ namespace SailwindPlayerModel
                         }
                     }
                 }
-                return _localAppearance;
+                return StampLookStyle(_localAppearance);
             }
             set
             {
+                // The look style comes from config, not from the look, so it is not kept or saved with it.
+                value.LeanWithLook = false;
                 _localAppearance = value;
                 _localAppearanceLoaded = true;
                 // Setting the config value saves the file. A locked or read-only file throws, and that must not
@@ -313,17 +315,42 @@ namespace SailwindPlayerModel
                 catch (Exception e) { Plugin.Log?.LogWarning("[PlayerModel] Could not save your character to the config file: " + e.Message); }
                 try { ApplyAppearanceLive(); }
                 catch (Exception e) { Plugin.Log?.LogWarning("[PlayerModel] Could not re-dress the body: " + e); }
-                var handler = LocalAppearanceChanged;
-                if (handler != null)
-                {
-                    try { handler(); }
-                    catch (Exception e) { Plugin.Log?.LogWarning("[PlayerModel] An appearance listener threw: " + e); }
-                }
+                RaiseLocalAppearanceChanged();
             }
         }
 
         /// <summary>Raised after <see cref="LocalAppearance"/> changes, so co-op can tell the crew.</summary>
         public static event Action LocalAppearanceChanged;
+
+        private static void RaiseLocalAppearanceChanged()
+        {
+            var handler = LocalAppearanceChanged;
+            if (handler == null) return;
+            try { handler(); }
+            catch (Exception e) { Plugin.Log?.LogWarning("[PlayerModel] An appearance listener threw: " + e); }
+        }
+
+        /// <summary>The look with the player's look style from config (<see cref="BodyTuning.HeadFollowsLook"/>).</summary>
+        private static PlayerAppearance StampLookStyle(PlayerAppearance a)
+        {
+            a.LeanWithLook = BodyTuning.HeadFollowsLook != null && !BodyTuning.HeadFollowsLook.Value;
+            return a;
+        }
+
+        /// <summary>
+        /// The look style setting changed: our own body follows it at once, and the look is raised as changed so
+        /// co-op sends it and the crew sees the new style. Nothing is saved; the setting is its own record.
+        /// </summary>
+        internal static void OnLookStyleChanged()
+        {
+            try
+            {
+                var b = Body;
+                if (b != null) b.LeanWithLook = LocalAppearance.LeanWithLook;
+            }
+            catch (Exception e) { Plugin.Log?.LogWarning("[PlayerModel] Could not change the look style: " + e.Message); }
+            RaiseLocalAppearanceChanged();
+        }
 
         /// <summary>
         /// The vanilla customizer on OUR body clone, or null if no body exists yet. This is the only honest

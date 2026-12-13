@@ -24,8 +24,11 @@ namespace SailwindPlayerModel
         public static ConfigEntry<float> CrouchThighLiftDeg { get; private set; }
         public static ConfigEntry<float> CrouchHipSetbackMaxMeters { get; private set; }
         public static ConfigEntry<float> SoleOffsetMeters { get; private set; }
+        public static ConfigEntry<bool> HeadFollowsLook { get; private set; }
         public static ConfigEntry<float> HeadLookMaxDeg { get; private set; }
         public static ConfigEntry<float> TorsoLookShare { get; private set; }
+        public static ConfigEntry<float> LookPitchScale { get; private set; }
+        public static ConfigEntry<float> LookPitchMaxDeg { get; private set; }
         public static ConfigEntry<string> Appearance { get; private set; }
         public static ConfigEntry<float> MenuButtonScale { get; private set; }
         public static ConfigEntry<ModPauseMenu.MenuStyle> PauseMenuStyle { get; private set; }
@@ -81,15 +84,25 @@ namespace SailwindPlayerModel
                 new ConfigDescription("Fine adjustment (meters) to how high bodies stand relative to the surface under them. POSITIVE raises, NEGATIVE sinks. Leave at 0 unless bodies visibly hover above or sink into decks; the base value is measured from the game rather than assumed. Takes effect immediately.",
                     new AcceptableValueRange<float>(-0.5f, 0.5f)));
 
-            // LOOK. The neck and head tip toward where the player looks vertically, in every state, and the upper
-            // body (Spine_01 -> chest/head/arms) leans on the hips only for the part of the look past the head's
-            // reach. New keys replace LookPitchScale/LookPitchMaxDeg, whose saved 0.9/55 bent the whole torso.
+            // LOOK, in every state. Two styles: the neck and head tip toward where the player looks vertically and
+            // the upper body (Spine_01 -> chest/head/arms) leans on the hips only past the head's reach, or the whole
+            // upper body leans and the head stays set. The style is the player's own and travels with their look to
+            // the crew (PlayerAppearance.LeanWithLook); the numbers below shape every body on this machine.
+            HeadFollowsLook = cfg.Bind(SecPose, "HeadFollowsLook", true,
+                "On: the neck and head tip up and down to follow where you look, and the upper body leans only past HeadLookMaxDeg. Off: the whole upper body leans on the hips with your look (LookPitchScale, LookPitchMaxDeg) and the head stays set on the shoulders. Crewmates in co-op see your body move the way you set this. Takes effect immediately.");
+            HeadFollowsLook.SettingChanged += (s, e) => PlayerModel.OnLookStyleChanged();
             HeadLookMaxDeg = cfg.Bind(SecPose, "HeadLookMaxDeg", 45f,
-                new ConfigDescription("How far (degrees) the neck and head tip up or down to follow where you look before the upper body joins in. 0 leaves the head still and puts the whole look on the torso share below.",
+                new ConfigDescription("Used when HeadFollowsLook is on. How far (degrees) the neck and head tip up or down to follow where you look before the upper body joins in. 0 leaves the head still and puts the whole look on the torso share below.",
                     new AcceptableValueRange<float>(0f, 70f)));
             TorsoLookShare = cfg.Bind(SecPose, "TorsoLookShare", 0.4f,
-                new ConfigDescription("Fraction of the look past HeadLookMaxDeg that the upper body leans on the hips. Looking down leans it forward, looking up leans it back. 0 keeps the torso upright. Both fade out as the body faces away from where you look, for example sitting and looking to the side.",
+                new ConfigDescription("Used when HeadFollowsLook is on. Fraction of the look past HeadLookMaxDeg that the upper body leans on the hips. Looking down leans it forward, looking up leans it back. 0 keeps the torso upright. Both fade out as the body faces away from where you look, for example sitting and looking to the side.",
                     new AcceptableValueRange<float>(0f, 1f)));
+            LookPitchScale = cfg.Bind(SecPose, "LookPitchScale", 0.9f,
+                new ConfigDescription("Used when HeadFollowsLook is off. Torso look-lean: fraction of your vertical look angle the upper body pitches on the hips (1.0 = follows your look 1:1). Looking DOWN folds the torso forward, looking UP leans it back. Set NEGATIVE to flip the direction if it bends the wrong way in-game. It fades out as the body faces away from where you look, for example sitting and looking to the side.",
+                    new AcceptableValueRange<float>(-2f, 2f)));
+            LookPitchMaxDeg = cfg.Bind(SecPose, "LookPitchMaxDeg", 55f,
+                new ConfigDescription("Used when HeadFollowsLook is off. Clamp (degrees) on the torso look-lean so it never over-bends up or down. Must exceed the crouch fold (about 28 deg) for the torso to lean BACK past vertical while crouched and looking up.",
+                    new AcceptableValueRange<float>(0f, 90f)));
 
             MenuButtonScale = cfg.Bind(SecMenu, "MenuButtonScale", 1f,
                 new ConfigDescription("Size of the buttons on the in-game pause menu, relative to vanilla. Default 1.0 is vanilla-sized. The parchment stays the same size, so lowering it leaves more space between the buttons. Applies immediately, including while the menu is open.",

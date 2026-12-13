@@ -102,7 +102,7 @@ namespace SailwindPlayerModel
                 c => c.maleFacialHair,
                 (c, v) => c.maleFacialHair = v,
                 c => c.male != null ? c.male.facialHair : null, allowsNone: true,    // male-only in the vanilla rig
-                noneHides: true),   // clean shaven: no beard in the list is, so None hides the one vanilla puts on
+                noneHides: true),   // clean shaven: no entry in the list is, so None hides the beard vanilla puts on
             // Hats live in headCoverings_Base_Hair, NOT all_Head_Attachment. The latter holds two raw
             // import folders ("Hair", "Helmet") with no meshes of their own - every shopkeeper in the game
             // ships with it set to -1, and pointing the UI at it produced a thicket of eleven overlapping
@@ -378,6 +378,41 @@ namespace SailwindPlayerModel
 
         public static readonly string[] StubbleNames = { "Full", "Light", "None" };
         private const string StubbleKey = "stubble";
+
+        // ---- look style ----------------------------------------------------------------------------------
+        // How the body follows the player's vertical look: false (the default) tips the neck and head and leans the
+        // upper body only past their reach; true leans the whole upper body on the hips and keeps the head set. The
+        // player picks it in config (BodyTuning.HeadFollowsLook), and PlayerModel.LocalAppearance stamps it on every
+        // read, so co-op carries it to the crew inside the look it already sends. Saved looks and outfits never hold
+        // it. Written as "leanlook=1", only when true, so older builds skip it.
+
+        /// <summary>True: the whole upper body leans with the vertical look and the head stays set.</summary>
+        public bool LeanWithLook;
+
+        private const string LeanLookKey = "leanlook";
+
+        // ---- facial hair None ----------------------------------------------------------------------------
+        // Facial hair had no None before 0.2.5, and its value wrapped over the beards alone: 0, and anything past the
+        // end, came out as a beard. A look that predates None (every saved look before it, the starting look, a look
+        // seeded from a Steam id) keeps that reading, so nobody's character changes beard or loses it unasked. The
+        // character screen moves a look onto the new reading when it fits it to the rig (both agree on 1..count), and
+        // from then on the look is written with "facialhair_none=1", which older builds skip.
+
+        /// <summary>True: facial hair 0 is None (clean shaven). False: an older look, every value is a beard.</summary>
+        internal bool FacialHairWithNone;
+
+        private const string FacialHairNoneKey = "facialhair_none";
+
+        /// <summary>
+        /// This look's value for a slot, folded into <paramref name="count"/> variants the way the body is dressed: as
+        /// <see cref="NormalizeValue"/>, except facial hair on an older look, which wraps over the beards alone.
+        /// </summary>
+        internal byte Normalized(int slotIndex, int count)
+        {
+            if (slotIndex >= 0 && slotIndex < Slots.Length && Slots[slotIndex].NoneHides && !FacialHairWithNone && count > 0)
+                return (byte)((((this[slotIndex] - 1) % count) + count) % count + 1);
+            return NormalizeValue(slotIndex, count, this[slotIndex]);
+        }
 
         /// <summary>Lighten or remove the stubble the hair color (or the cloned NPC) just set. Runs after the hair.</summary>
         private void ApplyStubble(Material mat)
@@ -972,7 +1007,7 @@ namespace SailwindPlayerModel
                     // groups hold only a handful of variants, so clamping collapsed the majority of slots
                     // to one value and made crews look near-identical - exactly what that look exists to
                     // prevent. Wrapping keeps the variation and is equally safe.
-                    int v = NormalizeValue(i, count, this[i]);
+                    int v = Normalized(i, count);
                     if (Slots[i].MatchesTorso && v == 0) continue;   // PinUnexposedGroups matches it to the torso
                     if (Slots[i].NoneHides && v == 0) { shaven = true; continue; }   // index kept, part hidden
                     int main = ToVanillaIndex(c, i, v);
@@ -1356,6 +1391,8 @@ namespace SailwindPlayerModel
             for (int i = 0; i < ColorSlots.Length; i++)
                 sb.Append(';').Append(ColorSlots[i].Key).Append('=').Append(GetColor(i));
             if (Stubble != 0) sb.Append(';').Append(StubbleKey).Append('=').Append(Stubble);
+            if (LeanWithLook) sb.Append(';').Append(LeanLookKey).Append("=1");
+            if (FacialHairWithNone) sb.Append(';').Append(FacialHairNoneKey).Append("=1");
             // Custom colors as extra keys: "c_primary_rgb=A1B2C3" for the whole body, "torso.c_primary=A1B2C3" for
             // one part. A build that does not know them skips them and keeps the palette pick written above.
             for (int i = 0; i < ColorSlots.Length; i++)
@@ -1443,6 +1480,8 @@ namespace SailwindPlayerModel
                     int v;
                     if (!int.TryParse(value, out v)) continue;
                     if (key == StubbleKey) { a.Stubble = (byte)Mathf.Clamp(v, 0, StubbleNames.Length - 1); continue; }
+                    if (key == LeanLookKey) { a.LeanWithLook = v != 0; continue; }
+                    if (key == FacialHairNoneKey) { a.FacialHairWithNone = v != 0; continue; }
                     if (colorIndex.TryGetValue(key, out slot)) { a.SetColor(slot, (byte)Mathf.Clamp(v, 0, 255)); continue; }
                     if (!index.TryGetValue(key, out slot)) continue; // slot from a newer build: ignore
                     a[slot] = (byte)Mathf.Clamp(v, 0, 255);

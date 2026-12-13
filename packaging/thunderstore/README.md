@@ -114,7 +114,7 @@ Shipyard Expansion ladder.
 Options are in `BepInEx/config/com.diamondminer99.playermodel.cfg` or the F1 menu if you have the
 [BepInEx Configuration Manager](https://github.com/BepInEx/BepInEx.ConfigurationManager).
 
-- **Pose**: crouch depth, how far the head and torso follow your look, foot height, and on/off for swimming (Swimming) and for the jump and landing
+- **Pose**: crouch depth, whether the head or the whole upper body follows your look (crewmates see the one you pick) and how far, foot height, and on/off for swimming (Swimming) and for the jump and landing
   poses (JumpAndLanding)
 - **Held Tool**: how held items are shown, elbow direction and how fast the arms move onto a grip
 - **Interactions**: on/off, how far the model steps in to reach a control, hand spacing on wheels and cranks,

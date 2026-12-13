@@ -85,6 +85,13 @@ namespace SailwindPlayerModel
         /// <summary>Vertical look angle in degrees, positive = looking UP. Eased here.</summary>
         public float LookPitchDegTarget;
 
+        /// <summary>
+        /// How this body follows <see cref="LookPitchDegTarget"/>: false tips the neck and head and leans the upper body
+        /// only past their reach, true leans the whole upper body and keeps the head set. Taken from the look this body
+        /// is dressed in (<see cref="PlayerAppearance.LeanWithLook"/>), so a crewmate's body moves the way they chose.
+        /// </summary>
+        public bool LeanWithLook;
+
         /// <summary>Speed feeding the gait, m/s. DECK-RELATIVE on a boat, or the body phantom-walks while sailing.</summary>
         public float SpeedMps;
 
@@ -363,6 +370,7 @@ namespace SailwindPlayerModel
 
                 var self = new SyntyBody(name, root, feetLocalY);
                 self._instance = body;
+                self.LeanWithLook = appearance.LeanWithLook;
                 self._renderers = body.GetComponentsInChildren<Renderer>(true);
                 self._dressCheckFrame = Time.frameCount + 2; // Start runs before next frame's Update
                 self.SetupRig(body);
@@ -602,6 +610,7 @@ namespace SailwindPlayerModel
         /// </summary>
         public void RefreshAppearance(PlayerAppearance appearance)
         {
+            LeanWithLook = appearance.LeanWithLook;
             if (_instance == null) return;
             ClearChestFade();   // the restyle writes the body's own materials; the fade copies them again next frame
             var c = _instance.GetComponentInChildren<PsychoticLab.CharacterCustomizer>(true);
@@ -1279,6 +1288,8 @@ namespace SailwindPlayerModel
             float CrouchStrideCut = BodyTuning.CrouchStrideCut.Value;
             float HeadLookMax     = BodyTuning.HeadLookMaxDeg.Value;
             float TorsoLookShare  = BodyTuning.TorsoLookShare.Value;
+            float LookPitchScale  = BodyTuning.LookPitchScale.Value;
+            float LookPitchMaxDeg = BodyTuning.LookPitchMaxDeg.Value;
 
             // Ease the inputs. Frame-rate independent, and the same rate for crouch and look so a player who
             // crouches while looking down does not see the two halves of the fold arrive separately.
@@ -1408,9 +1419,13 @@ namespace SailwindPlayerModel
             // MouseLook.rotationY is positive when looking UP, so NEGATE the pitch to make looking DOWN fold
             // FORWARD (and looking UP lean BACK). The neck and head take the look up to HeadLookMax, and the torso
             // leans by a share of what is past it, so a glance at the deck is a nod and not a bow from the hips.
+            // A body set to LeanWithLook leans the whole upper body by LookPitchScale instead (LookPitchScale set
+            // NEGATIVE flips it) and leaves the head set on the shoulders.
             float lookAll = -_lookPitch;
-            float lookLean = Mathf.Clamp((lookAll - Mathf.Clamp(lookAll, -HeadLookMax, HeadLookMax)) * TorsoLookShare,
-                                         -TorsoLookMaxDeg, TorsoLookMaxDeg);
+            float lookLean = LeanWithLook
+                ? Mathf.Clamp(lookAll * LookPitchScale, -LookPitchMaxDeg, LookPitchMaxDeg)
+                : Mathf.Clamp((lookAll - Mathf.Clamp(lookAll, -HeadLookMax, HeadLookMax)) * TorsoLookShare,
+                              -TorsoLookMaxDeg, TorsoLookMaxDeg);
             // The look fades as the body faces away from the view, so looking sideways neither folds the torso nor
             // nods the head.
             Vector3 bodyFlat = _instance.transform.forward, viewFlat = _root.forward;
@@ -1443,9 +1458,12 @@ namespace SailwindPlayerModel
             // Then the head, about the same axis: it aims where the player looks, measured from the chest the torso
             // just leaned, within the neck's reach. So a crouched, slouched or rope-leaning body still looks ahead
             // when the player does. Lying and swimming leave it out like the torso's (swimming turns the head in
-            // LookHead).
-            float headPitch = Mathf.Clamp(lookAll - spinePitch, -HeadLookMax, HeadLookMax) * (1f - Mathf.Max(_lie01, down));
-            if (spine && Mathf.Abs(headPitch) > 0.001f) TipHead(_instance.transform.right, headPitch);
+            // LookHead). A body that leans with the look keeps its head as the torso carries it.
+            if (!LeanWithLook)
+            {
+                float headPitch = Mathf.Clamp(lookAll - spinePitch, -HeadLookMax, HeadLookMax) * (1f - Mathf.Max(_lie01, down));
+                if (spine && Mathf.Abs(headPitch) > 0.001f) TipHead(_instance.transform.right, headPitch);
+            }
 
             // Crouch body drop: lower the whole body so the hips, torso and head come down, relative to the
             // planted base. MUST run BEFORE the leg IK so the IK reads the DROPPED hip joints. At crouch 0 this
