@@ -170,6 +170,9 @@ namespace SailwindPlayerModel
         static GameObject _panel;
         static MonoBehaviour _startMenu;
         static Transform _startUI;
+        // Where 'start UI' rests, read before StartMenu.Start moves it (NoteTitleScrollRest). Null until then.
+        static Vector3? _titleScrollRest;
+        static readonly HashSet<string> _missingStartMenuMethods = new HashSet<string>();
         static Transform _buttonTemplate;
         static readonly List<Entry> _entries = new List<Entry>();
         static bool _builtIns;
@@ -376,6 +379,28 @@ namespace SailwindPlayerModel
 
         // ---- build -------------------------------------------------------------------------------------
 
+        /// <summary>
+        /// Records where the title scroll rests. Called from a StartMenu.Start prefix: since build 27539301 Start
+        /// moves the scroll down and tweens it back, and in game the title fade leaves it moved up or down, so
+        /// its position at any later point is not the one the panel is built from.
+        /// </summary>
+        internal static void NoteTitleScrollRest(MonoBehaviour startMenu)
+        {
+            var startUI = MenuUtil.FindChild(startMenu.transform, "start UI");
+            _titleScrollRest = startUI != null ? startUI.localPosition : (Vector3?)null;
+        }
+
+        /// <summary>
+        /// Removes the game's tween components from a clone of the title scroll. Instantiate copies one that is
+        /// mid-slide (the title's slide-in, or a fade), and on the copy it never times out: it would keep pulling
+        /// the panel to the title scroll's position.
+        /// </summary>
+        static void StripTweens(GameObject clone)
+        {
+            foreach (var h in clone.GetComponentsInChildren<JuiceboxHelper>(true))
+                UnityEngine.Object.DestroyImmediate(h);
+        }
+
         /// <summary>Build the custom pause panel once (from a StartMenu.Start postfix). Kept inactive.</summary>
         public static void Install(MonoBehaviour startMenu)
         {
@@ -392,8 +417,10 @@ namespace SailwindPlayerModel
                 // Clone the parchment scroll and place it where start UI sits, so MoveMenuToPlayer aims it.
                 _panel = UnityEngine.Object.Instantiate(startUI.gameObject, startMenu.transform);
                 _panel.name = "modpause_panel";
-                _panel.transform.localPosition = startUI.localPosition;
-                _panelBasePos = startUI.localPosition;
+                StripTweens(_panel);
+                Vector3 rest = _titleScrollRest ?? startUI.localPosition;
+                _panel.transform.localPosition = rest;
+                _panelBasePos = rest;
                 _panel.transform.localRotation = startUI.localRotation;
                 _scrollScale = startUI.localScale;
                 _stretch = PanelStretchY;
@@ -496,6 +523,7 @@ namespace SailwindPlayerModel
             {
                 var scroll = UnityEngine.Object.Instantiate(_startUI.gameObject, _panel.transform);
                 scroll.name = name;
+                StripTweens(scroll);
                 scroll.transform.localRotation = Quaternion.identity; // inherit the panel's player-facing aim
                 // Counter the panel's vertical stretch so the extra sheet is not squashed, and keep it where the
                 // caller put it when a long button list stretches the panel further (PlaceSheet).
@@ -1153,10 +1181,36 @@ namespace SailwindPlayerModel
             if (quit != null) quit.SetActive(false);
         }
 
+        /// <summary>
+        /// Calls a parameterless StartMenu method by name. Build 27539301 gave EnableSettingsMenu and
+        /// DisableSettingsMenu an 'instant' flag, and the game passes true for it everywhere in game (the slide
+        /// is the title screen's), so a method that now takes a single bool is called with true. A method that
+        /// cannot be found is logged once instead of failing silently.
+        /// </summary>
         public static void InvokeStartMenu(string method)
         {
             if (_startMenu == null) return;
-            Traverse.Create(_startMenu).Method(method).GetValue();
+            var type = _startMenu.GetType();
+            var m = AccessTools.Method(type, method, Type.EmptyTypes);
+            object[] args = null;
+            if (m == null)
+            {
+                System.Reflection.MethodInfo byName = null;
+                try { byName = AccessTools.Method(type, method); } catch (System.Reflection.AmbiguousMatchException) { }
+                var ps = byName != null ? byName.GetParameters() : null;
+                if (ps != null && ps.Length == 1 && ps[0].ParameterType == typeof(bool))
+                {
+                    m = byName;
+                    args = new object[] { true };
+                }
+            }
+            if (m == null)
+            {
+                if (_missingStartMenuMethods.Add(method))
+                    Plugin.Log.LogWarning("[PauseMenu] StartMenu." + method + " not found, that menu step is skipped");
+                return;
+            }
+            m.Invoke(_startMenu, args);
         }
 
         static bool SubPanelActive(string field)

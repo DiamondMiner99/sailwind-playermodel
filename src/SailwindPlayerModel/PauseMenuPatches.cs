@@ -22,6 +22,15 @@ namespace SailwindPlayerModel
         [HarmonyPatch(typeof(StartMenu), "Start")]
         public static class StartMenuStartPatch
         {
+            // Since build 27539301 Start slides the title scroll in: it moves 'start UI' down and tweens it back,
+            // so by the postfix the scroll is no longer where it rests. The panel is placed from where it rests,
+            // read here before vanilla moves it.
+            static void Prefix(StartMenu __instance)
+            {
+                try { ModPauseMenu.NoteTitleScrollRest(__instance); }
+                catch (Exception e) { Plugin.Log.LogWarning("[PauseMenu] Could not read where the title scroll rests: " + e.Message); }
+            }
+
             static void Postfix(StartMenu __instance)
             {
                 _pausedByMenu = false; // a fresh scene starts unpaused
@@ -79,7 +88,7 @@ namespace SailwindPlayerModel
         }
 
         // In game, SettingsToGame calls DisableStartMenu, which starts FadeStartMenu(-1) on the title scroll even
-        // though it is already hidden. That coroutine holds animsPlaying at 1 across a scaled 0.2 s wait, and
+        // though it is already hidden (up to build 27229928; later builds hide it directly in game). That coroutine holds animsPlaying at 1 across a scaled 0.2 s wait, and
         // StartMenu.ButtonClick ignores every click while it is held, so pausing again inside that window left
         // Quit and Recover dead for the whole pause. Skip the fade only when there is nothing to move.
         // DisableStartMenu still sets the logo scale and position.
